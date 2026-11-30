@@ -33,6 +33,7 @@ class UserAdmin(DjangoUserAdmin):
         "last_login",
         "google_id",
         "marketing_email_opt_in_at",
+        "deleted_at",
         "created_at",
         "updated_at",
     ]
@@ -55,7 +56,13 @@ class UserAdmin(DjangoUserAdmin):
             },
         ),
         ("Sign-in", {"fields": ("auth_method", "google_id", "email_verified")}),
-        ("Access", {"fields": ("is_active", "account_expires_at")}),
+        (
+            "Access",
+            {
+                "fields": ("is_active", "account_expires_at", "deleted_at"),
+                "description": "A deleted account was anonymised at the learner's request and cannot be restored.",
+            },
+        ),
         ("Staff permissions", {"fields": PRIVILEGE_FIELDS}),
         ("Dates", {"fields": ("date_joined", "last_login", "created_at", "updated_at")}),
     )

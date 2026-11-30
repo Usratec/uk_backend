@@ -151,6 +151,23 @@ class EmailChangeSerializer(serializers.Serializer):
         return value.lower()
 
 
+class AccountDeleteSerializer(serializers.Serializer):
+    current_password = serializers.CharField(
+        write_only=True,
+        required=False,
+        allow_blank=True,
+        default="",
+        style={"input_type": "password"},
+        help_text="Required for accounts that have a password. Ignored for Google-only accounts.",
+    )
+    confirm = serializers.BooleanField(help_text="Must be true. Deleting an account cannot be undone.")
+
+    def validate_confirm(self, value: bool) -> bool:
+        if not value:
+            raise serializers.ValidationError("Confirm that the account should be deleted.")
+        return value
+
+
 class PasswordChangeSerializer(ConfirmedPasswordSerializer):
     current_password = serializers.CharField(write_only=True, style={"input_type": "password"})
     password = PasswordField()

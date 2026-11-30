@@ -161,6 +161,15 @@ def send_password_changed(user) -> None:
     )
 
 
+def send_account_deleted(previous_email: str, first_name: str) -> None:
+    email.send(
+        template="account_deleted",
+        subject="Your 1Theory account has been deleted",
+        to=previous_email,
+        context={"first_name": first_name},
+    )
+
+
 def send_quietly(send_email, *args) -> bool:
     """Send an email, logging failures instead of raising.
 

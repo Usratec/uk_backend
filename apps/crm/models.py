@@ -41,8 +41,9 @@ class CandidateQuerySet(models.QuerySet):
 
 class CandidateManager(models.Manager.from_queryset(CandidateQuerySet)):  # type: ignore[misc]
     def get_queryset(self):
-        # Staff are never candidates: they are colleagues, not customers.
-        return super().get_queryset().filter(is_staff=False, is_superuser=False)
+        # Staff are never candidates: they are colleagues, not customers. Neither is a deleted
+        # account, which holds nothing left to support and no name to find it by.
+        return super().get_queryset().filter(is_staff=False, is_superuser=False, deleted_at__isnull=True)
 
 
 class Candidate(User):

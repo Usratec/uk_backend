@@ -3,13 +3,15 @@
 import logging
 from datetime import timedelta
 from typing import Any
+from uuid import uuid4
 
 from django.core.files.uploadedfile import UploadedFile
+from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts import emails, services
 from apps.accounts.models import SecurityToken, TokenPurpose, User
-from apps.core import images
+from apps.core import audit, images
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,14 @@ class EmailAlreadyTakenError(Exception):
 
 class ProfilePhotoError(Exception):
     """The file the learner chose cannot be used as a profile photo."""
+
+
+class AccountAlreadyDeletedError(Exception):
+    """This account has already been deleted and holds nothing left to erase."""
+
+
+class StaffAccountDeletionError(Exception):
+    """A staff account cannot be deleted by its own holder through the customer API."""
 
 
 def update_profile(user: User, changes: dict[str, Any]) -> User:
@@ -185,3 +195,108 @@ def confirm_email_change(raw_token: str) -> User | None:
 def change_password(user: User, new_password: str) -> None:
     """Set a new password for somebody who is already signed in and knew their old one."""
     services.set_password(user, new_password)
+
+
+ANONYMISED_EMAIL_DOMAIN = "deleted.invalid"
+
+ANONYMISED_FIRST_NAME = "Deleted"
+
+LEARNING_PROGRESS_RELATIONS = (
+    "question_attempts",
+    "mock_attempts",
+    "lesson_progress",
+    "video_progress",
+    "saved_questions",
+    "hazard_attempts",
+    "ebook_progress",
+)
+
+ERASED_RELATIONS = (
+    "security_tokens",
+    "push_subscriptions",
+    "notifications",
+    *LEARNING_PROGRESS_RELATIONS,
+)
+
+ANONYMISED_FIELDS = (
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "postcode",
+    "theory_test_date",
+    "confidence_level",
+    "marketing_email_opt_in",
+    "marketing_email_opt_in_at",
+    "photo",
+    "google_id",
+    "email_verified",
+    "password",
+    "last_login",
+    "is_active",
+    "deleted_at",
+    "updated_at",
+)
+
+
+def delete_account(user: User, *, reason: str = "") -> User:
+    if user.deleted_at is not None:
+        raise AccountAlreadyDeletedError
+    if user.is_staff or user.is_superuser:
+        raise StaffAccountDeletionError
+
+    previous_email = user.email
+    first_name = user.first_name
+
+    with transaction.atomic():
+        claimed = User.objects.select_for_update().filter(pk=user.pk, deleted_at__isnull=True).exists()
+        if not claimed:
+            raise AccountAlreadyDeletedError
+
+        _erase_personal_records(user)
+        previous_photo = _anonymise(user)
+
+    if previous_photo:
+        _delete_stored_photo(user, previous_photo)
+
+    services.revoke_refresh_tokens(user)
+    services.clear_failed_logins(previous_email)
+
+    audit.record(actor=user, action="accounts.user.deleted", target=user, reason=reason)
+
+    emails.send_quietly(emails.send_account_deleted, previous_email, first_name)
+
+    logger.info("Account %s was deleted by its owner", user.pk)
+    return user
+
+
+def _erase_personal_records(user: User) -> None:
+    for relation in ERASED_RELATIONS:
+        getattr(user, relation).all().delete()
+
+
+def _anonymise(user: User) -> str:
+    previous_photo = user.photo.name or ""
+
+    user.email = f"deleted-{uuid4().hex}@{ANONYMISED_EMAIL_DOMAIN}"
+    user.first_name = ANONYMISED_FIRST_NAME
+    user.last_name = ""
+    user.phone = ""
+    user.postcode = ""
+    user.theory_test_date = None
+    user.confidence_level = ""
+    user.marketing_email_opt_in = False
+    user.marketing_email_opt_in_at = None
+    user.photo = ""
+    user.google_id = None
+    user.email_verified = False
+    user.last_login = None
+    user.is_active = False
+    user.deleted_at = timezone.now()
+    user.set_unusable_password()
+    user.save(update_fields=list(ANONYMISED_FIELDS))
+
+    user.groups.clear()
+    user.user_permissions.clear()
+
+    return previous_photo
