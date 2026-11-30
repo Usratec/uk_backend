@@ -107,6 +107,7 @@ INSTALLED_APPS = [
     "apps.crm",
     "apps.learning",
     "apps.content",
+    "apps.legal",
     "apps.landing",
     "apps.blog",
     "apps.analytics",
@@ -286,6 +287,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.billing.tasks.send_pending_confirmation_emails",
         "schedule": crontab(minute="35"),
     },
+    "send-pending-ga4-purchases": {
+        "task": "apps.billing.tasks.send_pending_ga4_purchases",
+        "schedule": crontab(minute="50"),
+    },
     "notify-pending-access-grants": {
         "task": "apps.crm.tasks.notify_pending_access_grants",
         "schedule": crontab(minute="15"),
@@ -326,6 +331,9 @@ STRIPE_WEBHOOK_SECRET = env.str("STRIPE_WEBHOOK_SECRET", default="")
 
 # Versioned legal wording supplied by the business. An empty registry disables new purchases.
 PURCHASE_CONSENT_VERSIONS = env.json("PURCHASE_CONSENT_VERSIONS", default={})
+
+GA4_MEASUREMENT_ID = env.str("GA4_MEASUREMENT_ID", default="")
+GA4_API_SECRET = env.str("GA4_API_SECRET", default="")
 
 # --- Browser Web Push ----------------------------------------------------------------------------
 # Empty keys disable push until each deployment has its own stable VAPID pair.
@@ -464,7 +472,7 @@ FFPROBE_PATH = env.str("FFPROBE_PATH", default="ffprobe")
 VIDEO_FFMPEG_PRESET = env.str("VIDEO_FFMPEG_PRESET", default="veryfast")
 
 VIDEO_FFMPEG_THREADS = env.int("VIDEO_FFMPEG_THREADS", default=0)
-VIDEO_HLS_SEGMENT_SECONDS = env.int("VIDEO_HLS_SEGMENT_SECONDS", default=6)
+VIDEO_HLS_SEGMENT_SECONDS = env.int("VIDEO_HLS_SEGMENT_SECONDS", default=4)
 VIDEO_PROBE_TIMEOUT_SECONDS = env.int("VIDEO_PROBE_TIMEOUT_SECONDS", default=120)
 VIDEO_TRANSCODE_TIMEOUT_SECONDS = env.int("VIDEO_TRANSCODE_TIMEOUT_SECONDS", default=3 * 60 * 60)
 VIDEO_PROCESSING_MAX_ATTEMPTS = env.int("VIDEO_PROCESSING_MAX_ATTEMPTS", default=3)
@@ -571,6 +579,39 @@ CKEDITOR_5_CONFIGS = {
                 {"model": "paragraph", "title": "Paragraph", "class": "ck-heading_paragraph"},
                 {"model": "heading2", "view": "h2", "title": "Heading", "class": "ck-heading_heading2"},
                 {"model": "heading3", "view": "h3", "title": "Subheading", "class": "ck-heading_heading3"},
+            ]
+        },
+        "table": {"contentToolbar": ["tableColumn", "tableRow", "mergeTableCells"]},
+        "removePlugins": ["ImageToolbar", "ImageResize"],
+        "language": "en-gb",
+    },
+    "blog": {
+        "toolbar": [
+            "heading",
+            "|",
+            "bold",
+            "italic",
+            "link",
+            "bulletedList",
+            "numberedList",
+            "|",
+            "blockQuote",
+            "insertTable",
+            "insertImage",
+            "|",
+            "sourceEditing",
+            "|",
+            "undo",
+            "redo",
+        ],
+        "heading": {
+            "options": [
+                {"model": "paragraph", "title": "Paragraph", "class": "ck-heading_paragraph"},
+                {"model": "heading2", "view": "h2", "title": "Heading 2", "class": "ck-heading_heading2"},
+                {"model": "heading3", "view": "h3", "title": "Heading 3", "class": "ck-heading_heading3"},
+                {"model": "heading4", "view": "h4", "title": "Heading 4", "class": "ck-heading_heading4"},
+                {"model": "heading5", "view": "h5", "title": "Heading 5", "class": "ck-heading_heading5"},
+                {"model": "heading6", "view": "h6", "title": "Heading 6", "class": "ck-heading_heading6"},
             ]
         },
         "table": {"contentToolbar": ["tableColumn", "tableRow", "mergeTableCells"]},
