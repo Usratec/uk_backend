@@ -532,8 +532,13 @@ BACKEND_BASE_URL = with_trailing_slash(env.str("BACKEND_BASE_URL", default="http
 
 # --- Security ------------------------------------------------------------------------------------
 
-CORS_ALLOWED_ORIGINS: list[str] = env.list("CORS_ALLOWED_ORIGINS", default=[])
+MOBILE_APP_ORIGINS = ["capacitor://localhost", "https://localhost"]
+
+CORS_ALLOWED_ORIGINS: list[str] = [*env.list("CORS_ALLOWED_ORIGINS", default=[]), *MOBILE_APP_ORIGINS]
 CORS_URLS_REGEX = r"^/api/.*$"
+CORS_ALLOW_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
+CORS_ALLOW_HEADERS = ["authorization", "content-type"]
+CORS_EXPOSE_HEADERS = ["Retry-After"]
 # The playback endpoint answers with the CloudFront cookies that let the player fetch the
 # manifests and segments, and a browser discards a cross-origin Set-Cookie unless the response
 # says credentials are allowed. Safe here because the origins are an explicit list and never `*`,

@@ -46,8 +46,10 @@ Parameters:
     Type: AWS::Route53::HostedZone::Id
   AllowedOrigins:
     Type: CommaDelimitedList
-    Description: Exact HTTPS staff and learner origins. No wildcard.
-    AllowedPattern: https://[^*\s,]+
+    Description: Exact staff, learner and Capacitor app origins. https:// or capacitor://
+      only, and no wildcard. The app sends capacitor://localhost on iOS and https://localhost
+      on Android.
+    AllowedPattern: (https|capacitor)://[^*\s,]+
   AssignPublicIp:
     Type: String
     Default: DISABLED
