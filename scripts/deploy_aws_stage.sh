@@ -23,6 +23,8 @@ current_revision=$(aws ecs describe-services --region "$region" --cluster "$clus
     --services "$service" --query 'services[0].taskDefinition' --output text)
 runtime_secret_arn=$(aws secretsmanager describe-secret --region "$region" \
     --secret-id uk-backend-stage-runtime --query ARN --output text)
+# Full ARN: the Jenkins role cannot describe this secret. ECS reads it with the execution role.
+push_secret_arn=arn:aws:secretsmanager:eu-west-2:501588779980:secret:uk-backend-stage-web-push-W0CAL8
 aws ecs describe-task-definition --region "$region" --task-definition "$current_revision" \
     --include TAGS --output json > "$deploy_tmp_dir/current.json"
 # Preserve the live Stage media configuration; refuse a release if it is absent.
@@ -34,6 +36,7 @@ video_key_secret=$(jq -er --arg container "$service" '.taskDefinition.containerD
 # Keep these in sync with terraform/1theorycouk (stage): Google, email, from-address, CloudFront domain.
 # Hardcode them so a prior empty GOOGLE_CLIENT_IDS cannot be copied forward on every Jenkins release.
 jq --arg image "$image" --arg container "$service" --arg secret_arn "$runtime_secret_arn" \
+    --arg push_secret_arn "$push_secret_arn" \
     --arg bucket "$video_bucket" --arg domain "$video_domain" \
     --arg key_id "$video_key_id" --arg key_secret "$video_key_secret" '
     .taskDefinition + (if ((.tags // []) | length) > 0 then {tags: .tags} else {} end)
@@ -83,7 +86,9 @@ jq --arg image "$image" --arg container "$service" --arg secret_arn "$runtime_se
                 "SECRET_KEY", "DATABASE_URL", "REDIS_URL", "CELERY_BROKER_URL",
                 "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "POSTMARK_SERVER_TOKEN",
                 "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY", "GA4_API_SECRET"
-            ] | map({name: ., valueFrom: ($secret_arn + ":" + . + "::")})) + [{name: "CLOUDFRONT_PRIVATE_KEY", valueFrom: $key_secret}]
+            ] | map({name: ., valueFrom: ($secret_arn + ":" + . + "::")})) + ([
+                "WEB_PUSH_VAPID_PUBLIC_KEY", "WEB_PUSH_VAPID_PRIVATE_KEY", "WEB_PUSH_VAPID_SUBJECT"
+            ] | map({name: ., valueFrom: ($push_secret_arn + ":" + . + "::")})) + [{name: "CLOUDFRONT_PRIVATE_KEY", valueFrom: $key_secret}]
         else . end
     )
     | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities,
