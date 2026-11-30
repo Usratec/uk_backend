@@ -26,6 +26,12 @@ Google client IDs, `EMAIL_ENABLED`, from-address, Stripe publishable key, Sentry
 `terraform/1theorycouk` stage values. Stripe secret/webhook and Postmark server token come
 from Secrets Manager (`uk-backend-stage-runtime`).
 
+Web Push settings come from the Stage-only secret `uk-backend-stage-web-push`, which must
+contain `WEB_PUSH_VAPID_PUBLIC_KEY`, `WEB_PUSH_VAPID_PRIVATE_KEY` and
+`WEB_PUSH_VAPID_SUBJECT`. A missing key stops the new task from starting. Keep the VAPID
+pair stable: existing browser subscriptions are tied to it. The deploy script holds the
+secret's full ARN, so update it if the secret is ever recreated.
+
 ## Stage video
 
 Stage uses `uk-video-stage-videoworker` for the `video` queue and keeps the
