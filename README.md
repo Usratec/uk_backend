@@ -55,6 +55,7 @@ container start, so scaling out can't run them concurrently.
 | Google sign-in | `POST /api/auth/google/`, `POST /api/auth/google/link/` |
 | Catalogue | `GET /api/packages/?product_line=course\|mock_tests`, `GET /api/packages/<slug>/` |
 | Site content | `GET /api/content/faqs/`, `GET /api/content/testimonials/`, `POST /api/content/contact/` |
+| Legal documents | `GET /api/legal/`, `GET /api/legal/<terms\|privacy\|cookies>/` |
 | Landing page | `GET /api/landing/`, `GET /api/landing/text/`, `GET /api/landing/media/` |
 | Blog | `GET /api/blog/`, `GET /api/blog/<slug>/`, `GET /api/blog/<slug>/cover-image/`, `GET /api/blog/<slug>/social-image/`, `GET /api/blog/images/<uuid>/` |
 | Sitemap | `GET /api/sitemap.xml` |
@@ -85,6 +86,22 @@ Featured read at the top of the blog, and `updated_at` for `<lastmod>`. The deta
 article. Reading time is worked out from the content on every save, so the listing carries it
 without the content; a cover needs a description, and a study tip needs both a title and its words,
 with a button label and link that stand or fall together.
+
+The detail response also carries the post's FAQ block and its structured data, both left off the
+listing so the cards cost nothing extra. `faqs` is a list of `{question, answer, order}` in display
+order, written on the post's own admin screen; an entry missing either half is left out, and a post
+without questions returns `[]`. `structured_data` is the schema.org JSON-LD for the post: an
+`Article` always, a `FAQPage` when it has FAQs, and a `BreadcrumbList` of Home › Blog › the post,
+whose last step carries no `item` because it is the page being read. **The frontend has to render
+each object into its own `<script type="application/ld+json">` element** — returning it here puts
+nothing in the published HTML.
+
+The content itself is cleaned on every save against the allowlist: headings
+`h2`–`h6`, the usual prose markup, links, pictures
+and tables. The editor's source-editing button lets the SEO team write that HTML by hand, which is
+why `class` is restricted to the handful of values the editor itself emits for image and table
+alignment rather than left open; anything else, including every script, event handler, style block
+and `iframe`, does not survive the save.
 
 When a post's slug changes, the old address keeps working: it answers `301 Moved Permanently` with a
 `Location` header for the post's new API address and a body of
@@ -145,6 +162,56 @@ To receive webhooks locally, forward them with the Stripe CLI:
 stripe listen --forward-to localhost:8000/api/payments/webhook/stripe/
 ```
 
+#### GA4 purchase tracking
+
+The frontend reports everything up to the moment of payment, but it cannot be trusted to report
+the payment itself: a customer who closes the tab as Stripe takes the money would never send the
+`purchase` event, and that is the one the business counts revenue with. So the purchase is sent
+from the server, from the same webhook that marks the order paid.
+
+Both payment endpoints accept three optional fields, all of which may be absent, `null` or empty —
+a checkout that sends none of them is a normal checkout:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ga_client_id` | string | The GA4 client id, from the `_ga` cookie. |
+| `ga_session_id` | string | The GA4 session id for this visit. |
+| `analytics_consent` | boolean | The customer's Cookiebot **Statistics** answer. |
+
+They are stored on the order and read again when Stripe confirms the payment. A payment attempt
+that sends nothing at all keeps what the earlier one captured, so a retry from a browser with an
+ad blocker does not cost us the evidence; one that sends anything replaces all three together,
+because a consent answer belongs to the client id it arrived with and pairing a new id with an
+older answer would report a visitor who never agreed to be reported.
+
+An event is sent only when all three of these hold: the order is paid, `analytics_consent` is
+exactly `true`, and there is a client id. Marketing consent has nothing to do with it, and the
+presence of a `_ga` cookie is not consent — only the stored answer is read. Set
+`GA4_MEASUREMENT_ID` and `GA4_API_SECRET` to switch sending on; with either missing, nothing is
+sent and nothing else changes.
+
+Delivery is **at most once**, not exactly once. The Measurement Protocol has no idempotency key,
+so when the outcome of a request is unknown — a read timeout, a 5xx — it cannot be repeated
+safely, and a purchase counted twice would overstate revenue in every report that reads it. The
+order is therefore claimed with a single conditional `UPDATE` before anything is sent
+(`ga4_purchase_queued_at`), and a second `UPDATE` records the attempt (`ga4_purchase_attempted_at`)
+before the request goes on the wire, so a worker killed between GA4 accepting the event and the
+result being written cannot run again and send the sale twice. Either mark is given back only when
+GA4 certainly did not receive the event, which is what `Ga4NotDeliveredError` means in
+`apps/integrations/ga4.py` — only a connection that was never opened counts as that; a connection
+lost after the body was sent does not. A read that timed out leaves the marks in place and an error
+in the log naming the order, for someone to reconcile by hand. `ga4_purchase_sent_at` is set only
+after GA4 has accepted the event. All three are visible, read-only, under **Analytics** on the
+order in the admin.
+
+Retries run 1, 5 and 30 minutes apart. After that, and for a purchase paid while GA4 was not yet
+configured, the hourly `send_pending_ga4_purchases` job offers the order again — but only if its
+claim was given back, so an attempt whose outcome GA4 never confirmed is left alone for good.
+
+A 2xx from the Measurement Protocol is not proof that an event was understood — it answers 204 to
+payloads it silently discards. Google's debug endpoint is the only thing that says a payload is
+well formed, and it records nothing, so real purchases never go there.
+
 ### Contact form
 
 `POST /api/content/contact/` takes the contact page's form and delivers it to the support inbox.
@@ -195,6 +262,25 @@ from the admin. To move one into the admin, register the same identifier with id
 document versions. An inactive admin entry also disables the matching environment entry. Admin
 changes take effect without a restart. Unavailable consent configuration returns 503. An unknown
 version when consent is configured, or an inactive version, returns 400 on `consent_version`.
+
+#### Legal documents
+
+Terms, Privacy and Cookie texts are managed in **Django admin → Legal documents** (role: Legal Manager).
+A document has a type, version, effective date and text. Create it as a draft, then use the
+**Publish the selected drafts** action. Only one version per type is published; publishing archives
+the previous one, and published or archived versions cannot be edited or deleted. `GET /api/legal/`
+returns the current version of each type (`type`, `version`, `date`, `text`), and `GET /api/legal/<type>/`
+returns one, or 404.
+
+Publishing makes a version current at once, so a document can only be published on or after its
+effective date. Checkout records a published document as accepted only when the storefront sends
+the version it showed (`terms_document_version`, `privacy_document_version`, each independent) and
+that is still the current one; otherwise it answers 400 on that field and the storefront must reload
+the documents. The order then stores `terms_version` and `privacy_policy_version` from the document
+and links it (`terms_document`, `privacy_document`), so a later publication never changes an older
+order. Without those fields, or for a type with nothing published yet, checkout keeps the legacy
+version strings of the purchase consent version and links no document. The Cookie
+Policy is served but not recorded on orders: the cookie list comes from Cookiebot.
 
 The order stores both accepted values, server timestamp, consent version, exact checkbox wording
 and Terms/Privacy versions in the same transaction as the purchase attempt. A guest order has no
