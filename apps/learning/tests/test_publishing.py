@@ -341,8 +341,9 @@ class TestRecordKeeping:
         assert event.actor == publisher
         assert event.changes == {"status": {"from": "draft", "to": "published"}}
 
-    def test_unpublishing_is_audited_with_a_reason(self, published_tree, publisher):
+    def test_unpublishing_is_audited_with_a_reason(self, published_tree, publisher, subchapter):
         _, _, content = published_tree
+        services.publish(actor=publisher, instance=video_block(subchapter, order=2))
 
         services.unpublish(actor=publisher, instance=content, reason="Wrong speed limit")
 
@@ -372,14 +373,102 @@ class TestRecordKeeping:
         with pytest.raises(PermissionDeniedError):
             services.unpublish(actor=editor, instance=subchapter)
 
-    def test_unpublishing_keeps_what_was_written(self, published_tree, publisher):
+    def test_unpublishing_keeps_what_was_written(self, published_tree, publisher, subchapter):
         _, _, content = published_tree
+        services.publish(actor=publisher, instance=video_block(subchapter, order=2))
 
         services.unpublish(actor=publisher, instance=content)
 
         content.refresh_from_db()
         assert content.status == PublishStatus.DRAFT
         assert content.body_html == CONTENT
+
+
+class TestTakingBlocksOffTheSite:
+    def test_the_last_block_in_a_published_lesson_may_not_be_unpublished(self, published_tree, publisher):
+        _, _, content = published_tree
+
+        with pytest.raises(services.StillNeededError, match="last block"):
+            services.unpublish(actor=publisher, instance=content)
+
+        content.refresh_from_db()
+        assert content.status == PublishStatus.PUBLISHED
+
+    def test_the_refusal_names_the_lesson(self, published_tree, publisher):
+        _, subchapter, content = published_tree
+
+        with pytest.raises(services.StillNeededError) as refused:
+            services.unpublish(actor=publisher, instance=content)
+
+        assert subchapter.title in str(refused.value)
+
+    def test_a_refused_unpublish_is_not_audited(self, published_tree, publisher):
+        _, _, content = published_tree
+
+        with pytest.raises(services.StillNeededError):
+            services.unpublish(actor=publisher, instance=content)
+
+        assert not AuditEvent.objects.filter(action="learning.learningcontent.unpublished").exists()
+
+    def test_it_may_go_once_another_block_is_published(self, published_tree, publisher, subchapter):
+        _, _, content = published_tree
+        services.publish(actor=publisher, instance=video_block(subchapter, order=2))
+
+        services.unpublish(actor=publisher, instance=content)
+
+        content.refresh_from_db()
+        assert content.status == PublishStatus.DRAFT
+
+    def test_a_second_draft_block_is_not_enough(self, published_tree, publisher, subchapter):
+        _, _, content = published_tree
+        video_block(subchapter, order=2)
+
+        with pytest.raises(services.StillNeededError):
+            services.unpublish(actor=publisher, instance=content)
+
+    def test_taking_the_lesson_off_the_site_first_frees_the_block(self, published_tree, publisher):
+        _, subchapter, content = published_tree
+
+        services.unpublish(actor=publisher, instance=subchapter)
+        services.unpublish(actor=publisher, instance=content)
+
+        content.refresh_from_db()
+        assert content.status == PublishStatus.DRAFT
+
+    def test_a_block_in_a_draft_lesson_may_always_be_unpublished(self, publisher, chapter, subchapter, content):
+        services.publish(actor=publisher, instance=chapter)
+        services.publish(actor=publisher, instance=content)
+
+        services.unpublish(actor=publisher, instance=content)
+
+        content.refresh_from_db()
+        assert content.status == PublishStatus.DRAFT
+
+    def test_a_block_that_already_shows_nothing_does_not_trap_the_lesson(self, published_tree, publisher):
+        _, _, content = published_tree
+        LearningContent.objects.filter(pk=content.pk).update(body_html="")
+
+        services.unpublish(actor=publisher, instance=content)
+
+        content.refresh_from_db()
+        assert content.status == PublishStatus.DRAFT
+
+    def test_a_lesson_and_its_only_block_cannot_drift_apart(self, published_tree, publisher):
+        _, subchapter, content = published_tree
+
+        with pytest.raises(services.StillNeededError):
+            services.unpublish(actor=publisher, instance=content)
+
+        assert services.live_lesson(subchapter.slug) is not None
+
+    def test_the_rule_does_not_reach_other_material(self, published_tree, publisher):
+        chapter, subchapter, _ = published_tree
+
+        services.unpublish(actor=publisher, instance=subchapter)
+        services.unpublish(actor=publisher, instance=chapter)
+
+        chapter.refresh_from_db()
+        assert chapter.status == PublishStatus.DRAFT
 
 
 class TestOrdering:

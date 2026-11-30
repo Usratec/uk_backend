@@ -102,7 +102,17 @@ class TestListingTheCourse:
 
     def test_a_chapter_with_no_questions_reports_zero(self, api, student):
         """The grouped query returns no row for it, which must not become a missing key."""
-        Chapter.objects.create(slug="empty", title="Empty", order=9, status=PublishStatus.PUBLISHED)
+        chapter = Chapter.objects.create(slug="empty", title="Empty", order=9, status=PublishStatus.PUBLISHED)
+        subchapter = Subchapter.objects.create(
+            chapter=chapter, slug="empty-lesson", title="Lesson", order=1, status=PublishStatus.PUBLISHED
+        )
+        LearningContent.objects.create(
+            subchapter=subchapter,
+            slug="empty-body",
+            title="Body",
+            body_html="<p>Material.</p>",
+            status=PublishStatus.PUBLISHED,
+        )
 
         topics = sign_in(api, student()).get(TOPICS_URL).data["topics"]
 
