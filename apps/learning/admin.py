@@ -179,6 +179,9 @@ class PublishableAdmin(PermissionRequiredAdminMixin, admin.ModelAdmin):
             was_draft = instance.status == PublishStatus.DRAFT
             try:
                 services.unpublish(actor=request.user, instance=instance)
+            except services.StillNeededError as error:
+                self.message_user(request, f"{instance}: {error}", level=messages.ERROR)
+                continue
             except Exception:
                 self.message_user(request, f"You may not unpublish {instance}.", level=messages.ERROR)
                 continue
@@ -287,6 +290,10 @@ class ChildInline(admin.TabularInline):
 
     extra = 0
     show_change_link = True
+    add_child_url_name = ""
+    add_child_parent_param = ""
+    add_child_label = ""
+    add_child_hint = ""
 
     @admin.display(description="Status")
     def state(self, obj) -> SafeString:
@@ -310,6 +317,14 @@ class LearningContentInline(ChildInline):
     readonly_fields = ["state"]
     ordering = ["order"]
     verbose_name_plural = "Learning content"
+    template = "admin/learning/edit_inline/with_add_link.html"
+    add_child_url_name = "admin:learning_learningcontent_add"
+    add_child_parent_param = "subchapter"
+    add_child_label = "Add learning content"
+    add_child_hint = "Save this lesson first, then its content can be written here."
+
+    def has_add_permission(self, request: HttpRequest, obj=None) -> bool:
+        return False
 
 
 # --- The screens ---------------------------------------------------------------------------------

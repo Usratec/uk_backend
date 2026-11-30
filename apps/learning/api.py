@@ -148,9 +148,11 @@ class TopicListView(APIView):
             chapters = entitlements.visible_chapters(student, chapters, feature=Feature.LESSONS)
         chapters = list(chapters)
 
+        lessons = self._lessons_by_chapter(student, chapters, has_access, package_ids)
+        chapters = [chapter for chapter in chapters if lessons.get(chapter.pk)]
+
         done = services.completed_lesson_ids(student)
         mastery = services.mastery_by_chapter(student, chapters)
-        lessons = self._lessons_by_chapter(student, chapters, has_access, package_ids)
         resumable = services.resumable_videos_by_lesson(
             student, [subchapter for group in lessons.values() for subchapter in group]
         )
