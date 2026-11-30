@@ -57,6 +57,36 @@ class TestHierarchy:
         assert "body_html" not in inline_page
         assert "ckeditor" in own_page.lower()
 
+    def test_the_inline_links_out_to_the_full_add_page(self, editor_client, subchapter, content):
+        page = editor_client.get(change_url(subchapter)).content.decode()
+        add_url = reverse("admin:learning_learningcontent_add")
+
+        assert f'href="{add_url}?subchapter={subchapter.pk}"' in page
+        assert "Add learning content" in page
+
+    def test_the_inline_no_longer_offers_a_half_blank_row(self, editor_client, subchapter, content):
+        page = editor_client.get(change_url(subchapter)).content.decode()
+
+        assert "empty-form" not in page
+
+    def test_a_chapter_still_adds_its_lessons_in_the_inline(self, editor_client, chapter, subchapter):
+        page = editor_client.get(change_url(chapter)).content.decode()
+
+        assert "empty-form" in page
+
+    def test_a_lesson_being_created_says_why_it_cannot_take_content_yet(self, editor_client):
+        page = editor_client.get(reverse("admin:learning_subchapter_add")).content.decode()
+
+        assert "Save this lesson first" in page
+        assert "Add learning content" not in page
+
+    def test_the_add_page_arrives_with_the_lesson_already_chosen(self, editor_client, subchapter):
+        add_url = reverse("admin:learning_learningcontent_add")
+
+        response = editor_client.get(f"{add_url}?subchapter={subchapter.pk}")
+
+        assert response.context["adminform"].form.initial["subchapter"] == str(subchapter.pk)
+
     def test_the_content_list_shows_where_each_item_sits(self, editor_client, content):
         page = editor_client.get(CONTENT_LIST).content.decode()
 
@@ -165,13 +195,32 @@ class TestPublishAction:
 
         assert "nothing in this lesson" in page
 
-    def test_unpublishing_takes_it_off_the_site(self, publisher_client, published_tree):
+    def test_unpublishing_takes_it_off_the_site(self, publisher_client, published_tree, subchapter):
         _, _, content = published_tree
+        LearningContent.objects.create(
+            subchapter=subchapter,
+            slug="more",
+            title="More",
+            body_html="<p>More.</p>",
+            order=2,
+            status=PublishStatus.PUBLISHED,
+        )
 
         self.publish(publisher_client, content, "unpublish_selected")
 
         content.refresh_from_db()
         assert content.status == PublishStatus.DRAFT
+
+    def test_unpublishing_the_last_block_of_a_published_lesson_reports_why(self, publisher_client, published_tree):
+        _, _, content = published_tree
+
+        response = self.publish(publisher_client, content, "unpublish_selected")
+
+        page = response.content.decode()
+        assert "last block" in page
+        assert "You may not unpublish" not in page
+        content.refresh_from_db()
+        assert content.status == PublishStatus.PUBLISHED
 
     def test_unpublishing_a_mixed_selection_only_audits_the_published_one(self, publisher_client, published_tree):
         chapter, subchapter, _ = published_tree

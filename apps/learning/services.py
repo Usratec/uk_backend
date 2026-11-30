@@ -60,6 +60,12 @@ class NotReadyToPublishError(Exception):
         super().__init__("; ".join(problems))
 
 
+class StillNeededError(Exception):
+    def __init__(self, problems: list[str]):
+        self.problems = problems
+        super().__init__("; ".join(problems))
+
+
 def publish_permission_for(instance) -> str:
     """The permission needed to publish this kind of material, e.g. ``learning.publish_chapter``."""
     meta = instance._meta
@@ -242,12 +248,35 @@ def _problems_with_subchapter(subchapter: Subchapter) -> list[str]:
     return problems
 
 
-def _anything_to_serve_in(subchapter: Subchapter) -> bool:
+def _anything_to_serve_in(subchapter: Subchapter, *, excluding: int | None = None) -> bool:
     """Whether at least one published block in this lesson would actually show a student something."""
     blocks = subchapter.content.filter(status=PublishStatus.PUBLISHED).select_related(
         "media", "question", "hazard_clip"
     )
+    if excluding is not None:
+        blocks = blocks.exclude(pk=excluding)
     return any(not _problems_with_content_body(block) for block in blocks)
+
+
+def problems_with_unpublishing(instance) -> list[str]:
+    if isinstance(instance, LearningContent):
+        return _problems_with_unpublishing_content(instance)
+    return []
+
+
+def _problems_with_unpublishing_content(content: LearningContent) -> list[str]:
+    subchapter = content.subchapter
+    if not subchapter.is_published:
+        return []
+    if not _anything_to_serve_in(subchapter):
+        return []
+    if _anything_to_serve_in(subchapter, excluding=content.pk):
+        return []
+    return [
+        f"'{subchapter.title}' is published and this is the last block in it a student could read. "
+        "Publish another block with something in it — text, a video, a question or a clip — "
+        "or take the lesson off the site first."
+    ]
 
 
 def warnings_about(instance) -> list[str]:
@@ -448,6 +477,13 @@ def unpublish(*, actor, instance, reason: str = ""):
     was = instance.status
     if was == PublishStatus.DRAFT:
         return instance
+
+    if isinstance(instance, LearningContent):
+        Subchapter.objects.select_for_update().filter(pk=instance.subchapter_id).first()
+
+    problems = problems_with_unpublishing(instance)
+    if problems:
+        raise StillNeededError(problems)
 
     instance.status = PublishStatus.DRAFT
     instance.save(update_fields=["status", "updated_at"])
