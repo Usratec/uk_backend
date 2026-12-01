@@ -90,12 +90,18 @@ class PlaybackResponseSerializer(serializers.Serializer):
         choices=[("hls", "hls"), ("progressive", "progressive")],
         help_text="`hls` means an adaptive master playlist; `progressive` means a single file.",
     )
-    url = serializers.URLField(help_text="Where to play from. Short-lived — fetch it again rather than storing it.")
+    url = serializers.URLField(
+        help_text=(
+            "Where to play from. Short-lived — fetch it again rather than storing it. For `hls` "
+            "this is the master playlist, served by this API with every URL inside it already "
+            "authorized; hand it to the player as it is and do not rewrite it."
+        )
+    )
     mp4Url = serializers.CharField(  # noqa: N815
         allow_blank=True,
         help_text=(
             "A single fast-start MP4 of the same video, for a player that cannot take the ladder. "
-            "Empty unless `playbackType` is `hls`. The cookies on this response cover it too."
+            "Empty unless `playbackType` is `hls`. Already signed for the same window as `url`."
         ),
     )
     expiresAt = serializers.DateTimeField(help_text="When this authorization stops working.")  # noqa: N815
@@ -104,7 +110,16 @@ class PlaybackResponseSerializer(serializers.Serializer):
     )
     withCredentials = serializers.BooleanField(  # noqa: N815
         help_text=(
-            "True for `hls`: the playback cookies were set on this response, so every manifest and "
-            "segment request must be made with credentials."
+            "Always false. Playback is authorized by the URLs themselves, so a player must not "
+            "send credentials with a manifest or segment request. Kept for clients that read it."
         )
+    )
+    auth = serializers.DictField(
+        child=serializers.CharField(),
+        help_text=(
+            "The CloudFront signed-URL parameters covering this video's folder — `Policy`, "
+            "`Signature` and `Key-Pair-Id` — for a client that builds a URL of its own, such as "
+            "a direct download. Empty unless `playbackType` is `hls`. These are credentials: they "
+            "open everything in that folder until `expiresAt`, so do not log or store them."
+        ),
     )

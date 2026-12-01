@@ -36,9 +36,6 @@ Parameters:
   MediaDomain:
     Type: String
     AllowedPattern: '[a-z0-9.-]+'
-  CookieDomain:
-    Type: String
-    AllowedPattern: \.?[a-z0-9.-]+
   CertificateArn:
     Type: String
     AllowedPattern: arn:aws:acm:us-east-1:[0-9]{12}:certificate/.+
@@ -174,7 +171,9 @@ Resources:
         Name:
           Fn::Sub: ${AWS::StackName}-video
         CorsConfig:
-          AccessControlAllowCredentials: true
+          # Playback is authorized by the signed URL, not by a cookie, so no request to this
+          # distribution carries credentials and none may be allowed to.
+          AccessControlAllowCredentials: false
           AccessControlAllowHeaders:
             Items:
             - Range
@@ -196,6 +195,26 @@ Resources:
         SecurityHeadersConfig:
           ContentTypeOptions:
             Override: true
+  Cache:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name:
+          Fn::Sub: ${AWS::StackName}-video
+        MinTTL: 0
+        DefaultTTL: 86400
+        MaxTTL: 31536000
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingGzip: true
+          EnableAcceptEncodingBrotli: true
+          CookiesConfig:
+            CookieBehavior: none
+          QueryStringsConfig:
+            QueryStringBehavior: none
+          HeadersConfig:
+            HeaderBehavior: whitelist
+            Headers:
+            - Origin
   Distribution:
     Type: AWS::CloudFront::Distribution
     Properties:
@@ -232,13 +251,8 @@ Resources:
           - Ref: KeyGroup
           ResponseHeadersPolicyId:
             Ref: Headers
-          ForwardedValues:
-            QueryString: false
-            Cookies:
-              Forward: none
-          MinTTL: 0
-          DefaultTTL: 86400
-          MaxTTL: 31536000
+          CachePolicyId:
+            Ref: Cache
         ViewerCertificate:
           AcmCertificateArn:
             Ref: CertificateArn
@@ -449,9 +463,6 @@ Resources:
         - Name: CLOUDFRONT_KEY_PAIR_ID
           Value:
             Ref: PublicKey
-        - Name: CLOUDFRONT_COOKIE_DOMAIN
-          Value:
-            Ref: CookieDomain
         - Name: VIDEO_FFMPEG_THREADS
           Value: '2'
         - Name: CELERY_WORKER_PREFETCH_MULTIPLIER
@@ -616,9 +627,6 @@ Resources:
         - Name: CLOUDFRONT_KEY_PAIR_ID
           Value:
             Ref: PublicKey
-        - Name: CLOUDFRONT_COOKIE_DOMAIN
-          Value:
-            Ref: CookieDomain
         - Name: VIDEO_FFMPEG_THREADS
           Value: '2'
         - Name: CELERY_WORKER_PREFETCH_MULTIPLIER
@@ -784,9 +792,6 @@ Resources:
         - Name: CLOUDFRONT_KEY_PAIR_ID
           Value:
             Ref: PublicKey
-        - Name: CLOUDFRONT_COOKIE_DOMAIN
-          Value:
-            Ref: CookieDomain
         - Name: VIDEO_FFMPEG_THREADS
           Value: '2'
         - Name: CELERY_WORKER_PREFETCH_MULTIPLIER

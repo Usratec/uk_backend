@@ -518,7 +518,6 @@ CLOUDFRONT_DOMAIN = env.str("CLOUDFRONT_DOMAIN", default="")
 CLOUDFRONT_KEY_PAIR_ID = env.str("CLOUDFRONT_KEY_PAIR_ID", default="")
 CLOUDFRONT_PRIVATE_KEY = env.str("CLOUDFRONT_PRIVATE_KEY", default="")
 
-CLOUDFRONT_COOKIE_DOMAIN = env.str("CLOUDFRONT_COOKIE_DOMAIN", default="")
 CLOUDFRONT_SIGNED_TTL_SECONDS = env.int("CLOUDFRONT_SIGNED_TTL_SECONDS", default=4 * 60 * 60)
 
 VIDEO_ALLOW_UNSIGNED_PLAYBACK = env.bool("VIDEO_ALLOW_UNSIGNED_PLAYBACK", default=False)
@@ -542,10 +541,11 @@ CORS_URLS_REGEX = r"^/api/.*$"
 CORS_ALLOW_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
 CORS_ALLOW_HEADERS = ["authorization", "content-type"]
 CORS_EXPOSE_HEADERS = ["Retry-After"]
-# The playback endpoint answers with the CloudFront cookies that let the player fetch the
-# manifests and segments, and a browser discards a cross-origin Set-Cookie unless the response
-# says credentials are allowed. Safe here because the origins are an explicit list and never `*`,
-# and because the admin session cookie is SameSite=Lax, so it is still not sent cross-site.
+# Video playback no longer needs this: it is authorized by the URLs themselves, and the endpoint
+# sets no cookie at all. Left on only because a browser rejects the whole response when a request
+# asks for credentials and the answer does not allow them, and the storefront has not been
+# confirmed to have stopped asking. Safe meanwhile because the origins are an explicit list and
+# never `*`, and the admin session cookie is SameSite=Lax, so it is still not sent cross-site.
 # The bucket needs its own CORS rule exposing ETag, because the part uploads do not come here.
 CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS: list[str] = env.list("CSRF_TRUSTED_ORIGINS", default=[])

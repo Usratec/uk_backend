@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 
+from apps.core import http
 from apps.integrations import cloudfront
 from apps.learning import media_processing
 from apps.learning.models import MediaAsset, VideoProcessingStatus
@@ -19,7 +20,7 @@ def distribution(settings, signing_key_pem):
     settings.CLOUDFRONT_DOMAIN = "media.1theory.test"
     settings.CLOUDFRONT_KEY_PAIR_ID = "K1EXAMPLE"
     settings.CLOUDFRONT_PRIVATE_KEY = signing_key_pem
-    settings.CLOUDFRONT_COOKIE_DOMAIN = ".1theory.test"
+    settings.BACKEND_BASE_URL = "https://api.1theory.test/"
     cloudfront._load_private_key.cache_clear()
     return settings
 
@@ -132,6 +133,14 @@ class TestTheEncryptionKeyIsNotCacheableAtAll:
 
         assert response.status_code == 200
         assert "public" not in response.get("Cache-Control", "")
+
+
+class TestAPlaylistServedToAPlayerIsNeverStored:
+    def test_the_policy_is_private_and_no_store_because_it_holds_an_authorization(self):
+        assert http.NO_STORE == "private, no-store"
+
+    def test_that_is_not_the_policy_the_stored_file_was_uploaded_with(self):
+        assert http.NO_STORE != media_processing.MANIFEST_CACHE_CONTROL
 
 
 class TestTheKeyUrlInAPlaylistPointsAtOurOwnEndpoint:

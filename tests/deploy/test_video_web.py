@@ -49,7 +49,6 @@ def run(task=None, **kwargs):
         outputs(),
         container_name="web",
         region="eu-west-2",
-        cookie_domain=kwargs.get("cookie_domain", ".dev.example.test"),
         api_host=kwargs.get("api_host", "api.dev.example.test"),
         image=kwargs.get("image", IMAGE),
     )
@@ -78,12 +77,6 @@ def test_web_update_preserves_existing_media_database_roles_and_secrets():
     assert "revision" not in result and "taskDefinitionArn" not in result
 
 
-@pytest.mark.parametrize("domain", [".other.test", "", ".example.test.invalid"])
-def test_unrelated_cookie_domain_is_rejected(domain):
-    with pytest.raises(ValueError, match="Cookie domain"):
-        run(cookie_domain=domain)
-
-
 def test_mutable_image_and_missing_container_are_rejected():
     with pytest.raises(ValueError, match="immutable"):
         run(image="backend:latest")
@@ -93,6 +86,37 @@ def test_mutable_image_and_missing_container_are_rejected():
         run(task)
 
 
-def test_cookie_domain_must_also_cover_the_api_host():
-    with pytest.raises(ValueError, match="Cookie domain"):
-        run(api_host="api.unrelated.test")
+def test_no_cloudfront_cookie_setting_is_written_any_more():
+    container = run()["containerDefinitions"][0]
+
+    environment = {item["name"]: item["value"] for item in container["environment"]}
+    assert not [name for name in environment if "COOKIE" in name]
+
+
+def test_the_api_host_the_player_comes_back_to_is_set_when_it_is_missing():
+    container = run()["containerDefinitions"][0]
+
+    environment = {item["name"]: item["value"] for item in container["environment"]}
+    assert environment["BACKEND_BASE_URL"] == "https://api.dev.example.test/"
+
+
+def test_an_api_host_that_disagrees_with_the_existing_one_is_rejected():
+    task = payload()
+    task["containerDefinitions"][0]["environment"].append(
+        {"name": "BACKEND_BASE_URL", "value": "https://api.somewhere-else.test/"}
+    )
+
+    with pytest.raises(ValueError, match="BACKEND_BASE_URL"):
+        run(task)
+
+
+def test_an_api_host_already_set_correctly_is_left_as_it_is():
+    task = payload()
+    task["containerDefinitions"][0]["environment"].append(
+        {"name": "BACKEND_BASE_URL", "value": "https://api.dev.example.test"}
+    )
+
+    container = run(task)["containerDefinitions"][0]
+
+    environment = {item["name"]: item["value"] for item in container["environment"]}
+    assert environment["BACKEND_BASE_URL"] == "https://api.dev.example.test"
