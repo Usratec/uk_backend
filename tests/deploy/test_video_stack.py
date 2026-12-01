@@ -34,5 +34,24 @@ class TestAllowedOrigins:
     def test_the_cdn_answers_the_origins_the_stack_was_given(self):
         assert "AccessControlAllowOrigins:\n            Items:\n              Ref: AllowedOrigins" in STACK
 
-    def test_the_cdn_allows_credentials_so_the_signed_cookies_are_sent(self):
-        assert "AccessControlAllowCredentials: true" in STACK
+    def test_the_cdn_no_longer_allows_credentials_because_no_cookie_is_sent(self):
+        assert "AccessControlAllowCredentials: false" in STACK
+        assert "AccessControlAllowCredentials: true" not in STACK
+
+    def test_the_origin_is_in_the_cache_key_so_one_app_s_cors_answer_is_not_served_to_another(self):
+        assert "HeaderBehavior: whitelist" in STACK
+        assert "\n            - Origin\n" in STACK
+
+    def test_the_signature_parameters_are_not_in_the_cache_key(self):
+        assert "QueryStringBehavior: none" in STACK
+
+    def test_the_behaviour_uses_the_cache_policy_rather_than_the_legacy_forwarding(self):
+        assert "CachePolicyId:" in STACK
+        assert "ForwardedValues" not in STACK
+
+    def test_only_a_trusted_signature_reaches_the_video_bucket(self):
+        assert "TrustedKeyGroups:" in STACK
+
+    def test_no_cookie_setting_is_handed_to_the_containers_any_more(self):
+        assert "CLOUDFRONT_COOKIE_DOMAIN" not in STACK
+        assert "CookieDomain" not in STACK

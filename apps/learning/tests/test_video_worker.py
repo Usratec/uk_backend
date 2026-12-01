@@ -218,7 +218,7 @@ class TestThePipelineCheck:
             self.run_check("--strict")
 
 
-class TestTheCookieDomainCheck:
+class TestThePlaybackHostCheck:
     def run_check(self, *args) -> str:
         out = StringIO()
         call_command("check_video_pipeline", *args, stdout=out)
@@ -230,40 +230,48 @@ class TestTheCookieDomainCheck:
         settings.CLOUDFRONT_DOMAIN = "media.1theory.test"
         settings.CLOUDFRONT_KEY_PAIR_ID = "K1EXAMPLE"
         settings.CLOUDFRONT_PRIVATE_KEY = signing_key_pem
-        settings.CLOUDFRONT_COOKIE_DOMAIN = ".1theory.test"
+        settings.BACKEND_BASE_URL = "https://api.1theory.test/"
         return settings
 
-    def test_a_configured_cookie_domain_is_accepted(self, distribution, bucket):
+    def test_a_configured_playback_host_is_accepted(self, distribution, bucket):
         output = self.run_check("--strict")
 
         assert "The video pipeline is configured." in output
-        assert ".1theory.test" in output
+        assert "https://api.1theory.test/" in output
 
-    def test_a_missing_cookie_domain_is_a_problem(self, distribution, bucket):
-        distribution.CLOUDFRONT_COOKIE_DOMAIN = ""
+    def test_the_signed_url_lifetime_is_reported(self, distribution, bucket):
+        output = self.run_check("--strict")
+
+        assert f"{distribution.CLOUDFRONT_SIGNED_TTL_SECONDS}s" in output
+
+    def test_no_cookie_domain_is_asked_for_any_more(self, distribution, bucket):
+        output = self.run_check("--strict")
+
+        assert "COOKIE" not in output
+
+    @pytest.mark.parametrize("url", ["http://localhost:8000/", "https://127.0.0.1/", "http://0.0.0.0:8000/"])
+    def test_a_host_only_this_container_can_reach_is_a_problem(self, distribution, bucket, url):
+        distribution.BACKEND_BASE_URL = url
 
         with pytest.raises(CommandError):
             self.run_check("--strict")
 
-    def test_the_missing_domain_is_explained_without_strict(self, distribution, bucket):
-        distribution.CLOUDFRONT_COOKIE_DOMAIN = ""
+    def test_the_local_host_is_explained_without_strict(self, distribution, bucket):
+        distribution.BACKEND_BASE_URL = "http://localhost:8000/"
 
         output = self.run_check()
 
-        assert "CLOUDFRONT_COOKIE_DOMAIN is empty" in output
-        assert "never sent to media.1theory.test" in output
+        assert "BACKEND_BASE_URL" in output
+        assert "no device could fetch it" in output
 
-    @pytest.mark.parametrize(
-        "domain", ["https://1theory.test", "1theory.test/videos", ".1theory.test:443", "not a domain", "."]
-    )
-    def test_a_malformed_cookie_domain_is_refused(self, distribution, bucket, domain):
-        distribution.CLOUDFRONT_COOKIE_DOMAIN = domain
+    def test_a_host_that_is_not_a_url_at_all_is_refused(self, distribution, bucket):
+        distribution.BACKEND_BASE_URL = "api.1theory.test/"
 
         with pytest.raises(CommandError):
             self.run_check("--strict")
 
-    def test_a_cookie_domain_the_distribution_is_not_under_is_refused(self, distribution, bucket):
-        distribution.CLOUDFRONT_COOKIE_DOMAIN = ".somewhere-else.test"
+    def test_a_plain_http_playback_host_is_refused(self, distribution, bucket):
+        distribution.BACKEND_BASE_URL = "http://api.1theory.test/"
 
         with pytest.raises(CommandError):
             self.run_check("--strict")
@@ -276,10 +284,10 @@ class TestTheCookieDomainCheck:
         with pytest.raises(CommandError):
             self.run_check("--strict")
 
-    def test_without_a_distribution_the_cookie_domain_is_not_required(self, settings, bucket):
+    def test_without_a_distribution_the_playback_host_is_not_required(self, settings, bucket):
         settings.VIDEO_TRANSCODING_ENABLED = False
         settings.CLOUDFRONT_DOMAIN = ""
-        settings.CLOUDFRONT_COOKIE_DOMAIN = ""
+        settings.BACKEND_BASE_URL = "http://localhost:8000/"
         settings.VIDEO_ALLOW_UNSIGNED_PLAYBACK = True
 
         output = self.run_check("--strict")

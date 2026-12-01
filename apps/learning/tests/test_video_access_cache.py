@@ -29,7 +29,7 @@ def distribution(settings, signing_key_pem):
     settings.CLOUDFRONT_DOMAIN = "media.1theory.test"
     settings.CLOUDFRONT_KEY_PAIR_ID = "K1EXAMPLE"
     settings.CLOUDFRONT_PRIVATE_KEY = signing_key_pem
-    settings.CLOUDFRONT_COOKIE_DOMAIN = ".1theory.test"
+    settings.BACKEND_BASE_URL = "https://api.1theory.test/"
     cloudfront._load_private_key.cache_clear()
     return settings
 
@@ -350,13 +350,12 @@ class TestBothEndpointsAskTheSameQuestion:
         assert response.status_code == 401
         assert KEY not in response.content
 
-    def test_the_safari_cookie_is_still_verified(self, api, student, encrypted, distribution):
+    def test_the_pass_in_the_playlist_is_still_verified(self, api, student, encrypted, distribution):
         learner = sign_in(api, student())
         learner.get(playback_url(encrypted.upload_token))
 
         forged = APIClient()
-        forged.cookies[key_auth.COOKIE_NAME] = "not-a-real-signature"
-        response = forged.get(key_url(encrypted.upload_token))
+        response = forged.get(f"{key_url(encrypted.upload_token)}?{key_auth.PASS_PARAM}=not-a-real-signature")
 
         assert response.status_code == 401
         assert KEY not in response.content
@@ -432,6 +431,7 @@ class TestNothingAboutLegacyPlaybackChanged:
         body = learner.get(playback_url(asset.upload_token)).json()
 
         assert sorted(body) == [
+            "auth",
             "expiresAt",
             "mediaId",
             "mp4Url",
