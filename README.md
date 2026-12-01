@@ -912,3 +912,50 @@ It never marks a timed-out rollout successful. If it times out, check ECS before
 `ECS_DEPLOY_TIMEOUT_SECONDS` can override the limit (maximum 3600 seconds);
 `ECS_DEPLOY_POLL_SECONDS` controls polling (default 15, maximum 60). Neither changes AWS settings.
 Run the isolated AWS-stub regression checks with `bash tests/deploy/test_wait_ecs_dev.sh`.
+
+### AWS Prod deployment
+
+Jenkins `Backend build` with `ENV_VARIABLE=prod` runs `scripts/deploy_aws_prod.sh` (account
+`971450397487`, `eu-west-2`, cluster `shared-spot-prod`). One release puts the same
+`<commit>-prod` image on `1theorycouk-shared-prod-back`, `uk-video-prod-generalworker`,
+`uk-video-prod-videoworker` and `uk-video-prod-beat`. Each new revision is cloned from the one
+the service is running, not from the latest revision in its family. Worker clones change only
+the image, so environment and secret references (including `WEB_PUSH_VAPID_*`) are kept. Web
+also gets `GOOGLE_CLIENT_IDS` restored. The script does not add settings to a worker: add them
+to its live revision first (see the `1theorycouk-prod-video` Terraform stack).
+
+1. Before publishing anything, every worker service must be active and not scaled to zero.
+   Beat must have exactly one task and deploy with 0% minimum and 100% maximum, so ECS stops
+   the old scheduler before starting the new one. Never run a second beat or autoscale it.
+2. After the image push, all four revisions are prepared and registered. A worker whose
+   expected container does not run the backend image stops the release.
+3. Migrations run once, as a one-off task on the new web revision. If they fail, no service
+   changes. The `:prod` ECR tag has already moved by then.
+4. Services roll one at a time: general worker, video worker, web, beat. Each must be stable
+   on its new revision before the next one starts. Workers go before the services that queue
+   jobs, but the old web and beat keep running against them, and the old code runs against the
+   migrated database. Keep migrations and queued job signatures backward compatible. When a
+   release adds a new job, its consumers are updated first.
+5. A service that changed or rolled back at any point stops the release. All four are checked
+   again at the end.
+
+The release is not atomic. If it fails after a service was switched, the log prints
+`update-service` commands that restore the previous revisions, most recently switched first.
+Migrations are not reverted, so check that the old code works with the new schema before
+using them. Otherwise fix the cause and run the release again. The workers have the ECS
+deployment circuit breaker with rollback. The web service did not when checked on 1 December
+2026, so a broken web revision is reported by the timeout, and ECS keeps retrying it until
+someone restores the previous revision.
+
+Replacing the video worker gives the old task 120 seconds to stop. A longer encode is
+interrupted and picked up again by the stale-job recovery, so prefer releasing while no large
+upload is processing. Each of the four rollouts may take up to `ECS_DEPLOY_TIMEOUT_SECONDS`
+(default 1800). Do not run Terraform applies or manual service updates during a release.
+
+The deploying identity needs, besides what the web release already used (ECR push, `sts:GetCallerIdentity`,
+`ecs:RunTask`, `ecs:DescribeTasks`): `ecs:DescribeServices` and `ecs:UpdateService` on all four
+services, `ecs:DescribeTaskDefinition`, `ecs:RegisterTaskDefinition` and `ecs:TagResource` for
+the four task definition families, and `iam:PassRole` for their task and execution roles.
+
+Run the isolated AWS-stub checks with `bash tests/deploy/test_prod_workers.sh`,
+`bash tests/deploy/test_prod_migrations.sh` and `bash tests/deploy/test_wait_ecs_prod.sh`.

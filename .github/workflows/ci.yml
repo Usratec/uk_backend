@@ -47,6 +47,12 @@ jobs:
       - name: Check Prod migration deployment
         run: bash tests/deploy/test_prod_migrations.sh
 
+      - name: Check Prod worker deployment
+        run: bash tests/deploy/test_prod_workers.sh
+
+      - name: Check Prod deployment waiter
+        run: bash tests/deploy/test_wait_ecs_prod.sh
+
       - name: Check Dev deployment waiter
         run: bash tests/deploy/test_wait_ecs_dev.sh
 

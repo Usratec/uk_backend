@@ -4,7 +4,9 @@ set -euo pipefail
 set +x
 
 expected_revision=${1:?Pass the newly registered Prod task-definition ARN}
-if [[ ! "$expected_revision" =~ ^arn:aws:ecs:eu-west-2:971450397487:task-definition/1theorycouk-shared-prod-back:[0-9]+$ ]]; then
+service=${2:-1theorycouk-shared-prod-back}
+if [[ ! "$service" =~ ^(1theorycouk-shared-prod-back|uk-video-prod-(generalworker|videoworker|beat))$ ]] ||
+    [[ ! "$expected_revision" =~ ^arn:aws:ecs:eu-west-2:971450397487:task-definition/${service}:[0-9]+$ ]]; then
     printf 'Refusing to wait for a task definition outside UK Prod.\n' >&2
     exit 1
 fi
@@ -22,6 +24,10 @@ if (( timeout > 3600 || interval > 60 )); then
     exit 1
 fi
 
+# Two schedulers would send every periodic job twice.
+single_task=false
+if [[ "$service" == uk-video-prod-beat ]]; then single_task=true; fi
+
 deadline=$((SECONDS + timeout))
 read_failures=0
 state='{}'
@@ -30,7 +36,7 @@ printf 'Waiting up to %ss for Prod revision %s.\n' "$timeout" "$expected_revisio
 while true; do
     # Only request deployment metadata: never print task environments or secrets.
     if state=$(AWS_MAX_ATTEMPTS=3 aws ecs describe-services --region eu-west-2 \
-        --cluster shared-spot-prod --services 1theorycouk-shared-prod-back \
+        --cluster shared-spot-prod --services "$service" \
         --cli-connect-timeout 10 --cli-read-timeout 30 --output json \
         --query 'services[0].{taskDefinition:taskDefinition,desiredCount:desiredCount,runningCount:runningCount,pendingCount:pendingCount,deployments:deployments[].{taskDefinition:taskDefinition,status:status,rolloutState:rolloutState,rolloutStateReason:rolloutStateReason},events:events[:3].message}'); then
         read_failures=0
@@ -52,8 +58,9 @@ while true; do
             jq -r '.events[]? | "ECS event: \(.)"' <<< "$state" >&2
             exit 1
         fi
-        if jq -e --arg expected "$expected_revision" '
-            .desiredCount > 0 and .runningCount == .desiredCount and .pendingCount == 0
+        if jq -e --arg expected "$expected_revision" --argjson single_task "$single_task" '
+            (if $single_task then .desiredCount == 1 else .desiredCount > 0 end)
+            and .runningCount == .desiredCount and .pendingCount == 0
             and (.deployments | length) == 1
             and .deployments[0].taskDefinition == $expected
             and .deployments[0].status == "PRIMARY"
