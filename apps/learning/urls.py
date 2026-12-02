@@ -1,6 +1,6 @@
 from django.urls import path
 
-from apps.learning import api, editor_views, media_views
+from apps.learning import api, editor_views, media_views, trial_views
 
 urlpatterns = [
     path("learning/media/upload/", editor_views.media_upload, name="learning-media-upload"),
@@ -39,6 +39,9 @@ urlpatterns = [
         media_views.MediaPlaybackView.as_view(),
         name="learn-media-playback",
     ),
+    path("learn/trial/", trial_views.TrialStatusView.as_view(), name="learn-trial"),
+    path("learn/trial/start/", trial_views.TrialStartView.as_view(), name="learn-trial-start"),
+    path("learn/guest/claim/", trial_views.GuestClaimView.as_view(), name="learn-guest-claim"),
     # The frontend's own words: a chapter is a "topic" and a subchapter is a "lesson".
     path("learn/topics/", api.TopicListView.as_view(), name="learn-topics"),
     path("learn/lessons/<slug:slug>/", api.LessonDetailView.as_view(), name="learn-lesson"),

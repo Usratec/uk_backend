@@ -5,7 +5,7 @@ from django.utils.html import format_html
 from django.utils.safestring import SafeString
 
 from apps.catalog.models import Feature
-from apps.entitlements.models import Subscription
+from apps.entitlements.models import Subscription, Trial, TrialStatus
 from apps.staff.admin import ReadOnlyAdminMixin, placeholder
 
 
@@ -75,6 +75,38 @@ class SubscriptionAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
     def candidate(self, subscription: Subscription) -> SafeString:
         """Back to the customer's CRM record."""
         customer = subscription.user
+        if customer is None:
+            return placeholder()
+        url = reverse("admin:crm_candidate_change", args=[customer.pk])
+        return format_html('<a href="{}">{}</a>', url, customer.email)
+
+
+@admin.register(Trial)
+class TrialAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
+    list_display = ["whose", "status", "started_at", "expires_at", "completed_at"]
+    list_filter = ["started_at"]
+    search_fields = ["user__email", "guest__id"]
+    date_hierarchy = "started_at"
+    list_select_related = ["user", "guest", "guest__claimed_by"]
+    readonly_fields = ["whose", "status", "candidate"]
+
+    @admin.display(description="Whose")
+    def whose(self, trial: Trial) -> str | SafeString:
+        if trial.user is not None:
+            return trial.user.email
+        guest = trial.guest
+        if guest is None:
+            return placeholder()
+        owner = guest.claimed_by
+        return f"guest {guest.pk} → {owner.email}" if owner is not None else f"guest {guest.pk}"
+
+    @admin.display(description="Status")
+    def status(self, trial: Trial) -> str:
+        return dict(TrialStatus.choices).get(trial.status, trial.status)
+
+    @admin.display(description="Candidate")
+    def candidate(self, trial: Trial) -> SafeString:
+        customer = trial.user or (trial.guest.claimed_by if trial.guest is not None else None)
         if customer is None:
             return placeholder()
         url = reverse("admin:crm_candidate_change", args=[customer.pk])

@@ -11,21 +11,29 @@ access", which is how they behaved before packages could differ.
 """
 
 import logging
+from dataclasses import dataclass
 from datetime import timedelta
+from typing import TYPE_CHECKING
 
 from constance import config
+from django.contrib.auth.models import AnonymousUser
 from django.db import models, transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
-from apps.accounts.models import User
+from apps.accounts.models import GuestSession, User
 from apps.billing.models import Order, PromoCode
 from apps.catalog.models import Feature, ProductLine
 from apps.core import audit
 from apps.entitlements.models import RevocationReason, Subscription
 from apps.learning import access_cache
 
+if TYPE_CHECKING:
+    from apps.learning.trial_content import TrialContent
+
 logger = logging.getLogger(__name__)
+
+Subject = User | GuestSession | AnonymousUser
 
 
 def _release_cached_video_access(user_id: int | None) -> None:
@@ -64,49 +72,55 @@ def subscription_periods(user: User) -> models.QuerySet[Subscription]:
     return granting().filter(user=user).select_related("package").order_by("starts_at", "pk")
 
 
-def active_subscriptions(user: User, at=None, feature: str | None = None) -> models.QuerySet[Subscription]:
+def account_of(user: Subject) -> User | None:
+    return user if isinstance(user, User) and user.pk is not None else None
+
+
+def active_subscriptions(user: Subject, at=None, feature: str | None = None) -> models.QuerySet[Subscription]:
     """The subscriptions live at ``at``, narrowed to those unlocking ``feature`` when one is given."""
-    if not user.is_authenticated or not user.is_active:
+    account = account_of(user)
+    if account is None or not account.is_active:
         return Subscription.objects.none()
 
     at = at or timezone.now()
-    live = granting().filter(user=user, starts_at__lte=at, package_expires_at__gt=at)
+    live = granting().filter(user=account, starts_at__lte=at, package_expires_at__gt=at)
     return live.filter(features__contains=[feature]) if feature else live
 
 
-def has_access(user: User, at=None) -> bool:
+def has_access(user: Subject, at=None) -> bool:
     """Whether this person has any live access at all, whatever it unlocks."""
     return active_subscriptions(user, at).exists()
 
 
-def has_feature(user: User, feature: str, at=None) -> bool:
+def has_feature(user: Subject, feature: str, at=None) -> bool:
     """Whether this person may use one part of the product right now."""
     return active_subscriptions(user, at, feature).exists()
 
 
-def features_of(user: User, at=None) -> list[str]:
+def features_of(user: Subject, at=None) -> list[str]:
     """Everything this person's live subscriptions unlock between them, in a fixed order."""
     granted = active_subscriptions(user, at).values_list("features", flat=True)
     unlocked = {feature for features in granted for feature in features}
     return [feature for feature in Feature.values if feature in unlocked]
 
 
-def package_of(user: User, feature: str | None = None, at=None) -> int | None:
+def package_of(user: Subject, feature: str | None = None, at=None) -> int | None:
     """Which package decides this person's access, or None if they have bought nothing.
 
     With a ``feature``, the live subscription unlocking it that reaches furthest ahead. Without
     one asking for a feature, a short mock test package bought on top of a course would become
     the package that course chapters are checked against.
     """
+    account = account_of(user)
     if feature is None:
-        subscription = current_subscription(user)
+        subscription = current_subscription(account) if account is not None else None
         return subscription.package_id if subscription else None
 
     subscription = active_subscriptions(user, at, feature).order_by("-package_expires_at").first()
     return subscription.package_id if subscription else None
 
 
-def packages_of(user: User, feature: str | None = None, at=None) -> list[int]:
+def packages_of(user: Subject, feature: str | None = None, at=None) -> list[int]:
     """Every package live right now that unlocks ``feature`` (or anything, without one).
 
     Purchases can overlap — mock tests run beside a course — so material limited to some packages
@@ -115,8 +129,12 @@ def packages_of(user: User, feature: str | None = None, at=None) -> list[int]:
     return sorted(set(active_subscriptions(user, at, feature).values_list("package_id", flat=True)))
 
 
-def access_periods(user: User, feature: str | None = None) -> list[tuple]:
-    periods = granting().filter(user=user)
+def access_periods(user: Subject, feature: str | None = None) -> list[tuple]:
+    account = account_of(user)
+    if account is None:
+        return []
+
+    periods = granting().filter(user=account)
     if feature:
         periods = periods.filter(features__contains=[feature])
     return list(periods.values_list("starts_at", "package_expires_at", "package_id"))
@@ -127,14 +145,15 @@ def package_covering(periods: list[tuple], at) -> int | None:
     return max(covering, key=lambda period: period[1])[2] if covering else None
 
 
-def package_at(user: User, at, feature: str | None = None) -> int | None:
+def package_at(user: Subject, at, feature: str | None = None) -> int | None:
     return package_covering(access_periods(user, feature), at)
 
 
 def could_practise(
-    user: User, question, at, periods: list[tuple] | None = None, feature: str | None = Feature.PRACTICE
+    user: Subject, question, at, periods: list[tuple] | None = None, feature: str | None = Feature.PRACTICE
 ) -> bool:
-    if not user.is_authenticated or not user.is_active:
+    account = account_of(user)
+    if account is None or not account.is_active:
         return False
 
     periods = access_periods(user, feature) if periods is None else periods
@@ -162,18 +181,49 @@ def _allows(package_ids: list[int], prefix: str = "") -> Q:
     return unrestricted | Q(**{f"{prefix}only_for_packages__in": package_ids})
 
 
-def _granted(user: User, at, feature: str | None) -> bool:
+def _granted(user: Subject, at, feature: str | None) -> bool:
     return has_feature(user, feature, at) if feature else has_access(user, at)
 
 
-def can_view(user: User, content, at=None, feature: str | None = None) -> bool:
+def grants_feature(subject: Subject, feature: str, at=None) -> bool:
+    if has_feature(subject, feature, at):
+        return True
+
+    from apps.entitlements import trial
+
+    return trial.grants(subject, feature, at)
+
+
+def access_now(subject: Subject, at=None) -> tuple[set[str], "TrialContent | None"]:
+    bought = list(active_subscriptions(subject, at).values_list("features", flat=True))
+    unlocked = {feature for features in bought for feature in features}
+    features = {feature for feature in Feature.values if feature in unlocked}
+    if bought:
+        return features, None
+
+    from apps.entitlements import trial
+
+    if trial.active_trial(subject) is None:
+        return features, None
+
+    from apps.learning import trial_content
+
+    content = trial_content.resolve(at)
+    return features | set(content.features), content
+
+
+def on_trial(subject: Subject, at=None) -> bool:
+    return access_now(subject, at)[1] is not None
+
+
+def can_view(user: Subject, content, at=None, feature: str | None = None) -> bool:
     """Whether this person may see a particular piece of learning material.
 
     Two questions, in order: do they have access to this part of the product at all, and is this
     material — or the subchapter or chapter holding it — limited to packages they did not buy.
     """
     if not _granted(user, at, feature):
-        return False
+        return _trial_allows(user, content, at, feature)
 
     package_ids = set(packages_of(user, feature, at))
     owners = [content]
@@ -196,14 +246,33 @@ def can_view(user: User, content, at=None, feature: str | None = None) -> bool:
     return True
 
 
-def visible_content(user: User, queryset, at=None, feature: str | None = None):
+def _trial_allows(subject: Subject, content, at, feature: str | None) -> bool:
+    from apps.entitlements import trial
+    from apps.learning import trial_content
+
+    if trial.active_trial(subject) is None:
+        return False
+    return trial_content.allows(content, at, feature)
+
+
+def _narrowed_to_trial(subject: Subject, queryset, at, narrow):
+    from apps.entitlements import trial
+
+    if trial.active_trial(subject) is None:
+        return queryset.none()
+    return narrow(queryset, at)
+
+
+def visible_content(user: Subject, queryset, at=None, feature: str | None = None):
     """Narrow a queryset of learning content to what this person may see.
 
     Used for lists, where asking per item would mean a query per row. Checks the item, its
     subchapter and its chapter, because a package that excludes a chapter excludes its contents.
     """
     if not _granted(user, at, feature):
-        return queryset.none()
+        from apps.learning import trial_content
+
+        return _narrowed_to_trial(user, queryset, at, trial_content.narrow_content)
 
     package_ids = packages_of(user, feature, at)
     return queryset.filter(
@@ -213,7 +282,7 @@ def visible_content(user: User, queryset, at=None, feature: str | None = None):
     ).distinct()
 
 
-def visible_subchapters(user: User, queryset, at=None, package_ids=_UNSET, feature: str | None = None):
+def visible_subchapters(user: Subject, queryset, at=None, package_ids=_UNSET, feature: str | None = None):
     """Narrow subchapters to what this person may see.
 
     ``package_ids`` can be passed by a caller that already knows them — listing a whole course
@@ -222,32 +291,40 @@ def visible_subchapters(user: User, queryset, at=None, package_ids=_UNSET, featu
     """
     if package_ids is _UNSET:
         if not _granted(user, at, feature):
-            return queryset.none()
+            from apps.learning import trial_content
+
+            return _narrowed_to_trial(user, queryset, at, trial_content.narrow_subchapters)
         package_ids = packages_of(user, feature, at)
 
     return queryset.filter(_allows(package_ids), _allows(package_ids, "chapter__")).distinct()
 
 
-def visible_questions(user: User, queryset, at=None, feature: str | None = None):
+def visible_questions(user: Subject, queryset, at=None, feature: str | None = None):
     """Narrow a queryset of questions to what this person may practise, or sit in an exam.
 
     A question belongs to a chapter, and a package that excludes the chapter excludes its
     questions too, so a student is never asked about material they cannot read.
     """
     if not _granted(user, at, feature):
-        return queryset.none()
+        from apps.learning import trial_content
+
+        return _narrowed_to_trial(
+            user, queryset, at, lambda queryset, at: trial_content.narrow_questions(queryset, at, feature)
+        )
 
     return queryset.filter(_allows(packages_of(user, feature, at), "chapter__")).distinct()
 
 
-def visible_chapters(user: User, queryset, at=None, feature: str | None = None):
+def visible_chapters(user: Subject, queryset, at=None, feature: str | None = None):
     if not _granted(user, at, feature):
-        return queryset.none()
+        from apps.learning import trial_content
+
+        return _narrowed_to_trial(user, queryset, at, trial_content.narrow_chapters)
 
     return queryset.filter(_allows(packages_of(user, feature, at))).distinct()
 
 
-def exams_from_mock_tests_only(user: User, at=None) -> bool:
+def exams_from_mock_tests_only(user: Subject, at=None) -> bool:
     """Whether exam access comes only from mock-test packages.
 
     Those buyers sit real mock papers without course chapter gates, and do not get practice
@@ -260,7 +337,10 @@ def exams_from_mock_tests_only(user: User, at=None) -> bool:
     return all(subscription.package.product_line == ProductLine.MOCK_TESTS for subscription in unlocking)
 
 
-def exam_sittings_left(user: User, at=None) -> int | None:
+TRIAL_SITTINGS = 1
+
+
+def exam_sittings_left(user: Subject, at=None) -> int | None:
     """How many more exams this person may sit. None when nothing limits them.
 
     A course without a limit wins over any mock test package bought alongside it; otherwise the
@@ -269,10 +349,27 @@ def exam_sittings_left(user: User, at=None) -> int | None:
     unlocking = list(active_subscriptions(user, at, Feature.EXAMS))
     if any(subscription.exam_sittings is None for subscription in unlocking):
         return None
+    if not unlocking:
+        return _trial_sittings_left(user, at)
+
     return sum(subscription.sittings_left or 0 for subscription in unlocking)
 
 
-def claim_exam_sitting(user: User, at=None) -> Subscription | None:
+def _trial_sittings_left(subject: Subject, at=None) -> int:
+    from apps.entitlements import trial
+    from apps.learning import trial_content, trial_progress
+
+    if trial.active_trial(subject) is None:
+        return 0
+
+    exam = trial_content.resolve(at).exam
+    if exam is None:
+        return 0
+
+    return max(0, TRIAL_SITTINGS - trial_progress.sittings_taken(subject, exam))
+
+
+def claim_exam_sitting(user: Subject, at=None) -> Subscription | None:
     """The subscription a sitting about to be recorded is charged to, or None when none are left.
 
     Must run in the same transaction that records the sitting. The live subscriptions are locked
@@ -290,6 +387,31 @@ def claim_exam_sitting(user: User, at=None) -> Subscription | None:
         return unlimited[-1]
 
     return next((subscription for subscription in unlocking if subscription.sittings_left), None)
+
+
+@dataclass(frozen=True)
+class Sitting:
+    subscription: Subscription | None
+    on_trial: bool
+
+
+def claim_sitting(subject: Subject, at=None) -> Sitting | None:
+    from apps.entitlements import trial
+    from apps.entitlements.models import Trial
+
+    charged_to = claim_exam_sitting(subject, at)
+    if charged_to is not None:
+        return Sitting(subscription=charged_to, on_trial=False)
+
+    live_trial = trial.active_trial(subject)
+    if live_trial is None:
+        return None
+
+    Trial.objects.select_for_update().filter(pk=live_trial.pk).first()
+    if _trial_sittings_left(subject, at) < 1:
+        return None
+
+    return Sitting(subscription=None, on_trial=True)
 
 
 def account_lifetime_days(duration_days: int) -> float:

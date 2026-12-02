@@ -33,12 +33,14 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts import guest_services
 from apps.accounts.models import User
 from apps.accounts.serializers import DetailSerializer
 from apps.catalog.models import Feature
+from apps.core.authentication import OptionalJWTAuthentication
 from apps.core.uploads import delivery_headers
 from apps.entitlements import services as entitlements
-from apps.learning import offline, services
+from apps.learning import offline, services, trial_content, trial_progress
 from apps.learning.models import (
     EDITION_FEATURES,
     Chapter,
@@ -53,6 +55,7 @@ from apps.learning.models import (
     Sign,
     Subchapter,
 )
+from apps.learning.permissions import IsLearner, learner_in
 from apps.learning.serializers import (
     AllExamAttemptsResponseSerializer,
     AnswerRequestSerializer,
@@ -97,6 +100,18 @@ BATCH_NOT_A_LIST = "Send a JSON array of answers, or an object with an `answers`
 BATCH_TOO_LARGE = f"Send at most {offline.MAX_BATCH_ITEMS} answers per request."
 
 
+def visitor_in(request: Request):
+    if request.user.is_authenticated:
+        return request.user
+    return guest_services.session_in(request) or request.user
+
+
+def reachable(learner, queryset, narrow):
+    if not entitlements.on_trial(learner):
+        return queryset
+    return narrow(queryset)
+
+
 def plan_needed() -> Response:
     """402 rather than 403: the student is signed in, they simply have nothing to read with."""
     return Response({"detail": PLAN_NEEDED}, status=status.HTTP_402_PAYMENT_REQUIRED)
@@ -122,13 +137,8 @@ def sign_map(codes) -> dict:
 
 
 class TopicListView(APIView):
-    """The catalogue: chapters and the subchapters inside them, titles only.
-
-    Readable without a plan, so somebody deciding what to buy can see what is on offer. The
-    material itself is not here.
-    """
-
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
+    authentication_classes = [OptionalJWTAuthentication]
 
     @extend_schema(
         operation_id="listTopics",
@@ -136,7 +146,7 @@ class TopicListView(APIView):
         responses={200: TopicListResponseSerializer},
     )
     def get(self, request: Request) -> Response:
-        student = cast(User, request.user)
+        student = visitor_in(request)
 
         # Asked once. Neither answer can change while this request is being served, and asking
         # per chapter is what made the whole course take seconds to list.
@@ -151,9 +161,9 @@ class TopicListView(APIView):
         lessons = self._lessons_by_chapter(student, chapters, has_access, package_ids)
         chapters = [chapter for chapter in chapters if lessons.get(chapter.pk)]
 
-        done = services.completed_lesson_ids(student)
-        mastery = services.mastery_by_chapter(student, chapters)
-        resumable = services.resumable_videos_by_lesson(
+        done = trial_progress.completed_lesson_ids(student)
+        mastery = trial_progress.mastery_by_chapter(student, chapters)
+        resumable = trial_progress.resumable_videos_by_lesson(
             student, [subchapter for group in lessons.values() for subchapter in group]
         )
 
@@ -207,7 +217,7 @@ class TopicListView(APIView):
 class LessonDetailView(APIView):
     """One subchapter with its material, which is what a student actually reads."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="getLesson",
@@ -215,7 +225,7 @@ class LessonDetailView(APIView):
         responses={200: LessonDetailResponseSerializer},
     )
     def get(self, request: Request, slug: str) -> Response:
-        student = cast(User, request.user)
+        student = learner_in(request)
         subchapter = services.live_lesson(slug)
         if subchapter is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -235,7 +245,7 @@ class LessonDetailView(APIView):
         neighbours = list(services.live_subchapters_of(subchapter.chapter).order_by("order", "title"))
         position = next((i for i, item in enumerate(neighbours) if item.pk == subchapter.pk), None)
         content = list(content)
-        positions = services.video_positions_for(student, content)
+        positions = trial_progress.video_positions_for(student, content)
 
         return Response(
             {
@@ -251,7 +261,7 @@ class LessonDetailView(APIView):
                     "title": subchapter.chapter.title,
                     "icon": subchapter.chapter.icon,
                 },
-                "done": subchapter.pk in services.completed_lesson_ids(student),
+                "done": subchapter.pk in trial_progress.completed_lesson_ids(student),
                 "prev": _link(neighbours, position, -1),
                 "next": _link(neighbours, position, 1),
                 "signs": {},
@@ -292,7 +302,7 @@ def _link(neighbours: list, position: int | None, step: int) -> dict | None:
 
 
 class EbookView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="listEbooks",
@@ -300,10 +310,10 @@ class EbookView(APIView):
         responses={200: EbookListResponseSerializer},
     )
     def get(self, request: Request) -> Response:
-        student = cast(User, request.user)
+        student = learner_in(request)
 
         books = list(services.live_ebooks().filter(edition__in=_editions_on_the_shelf(student)))
-        read = services.sections_read_by(student)
+        read = trial_progress.sections_read_by(student)
         sections = self._sections_by_book(books)
 
         shelf = []
@@ -350,7 +360,7 @@ def _continue_from(contents: list[dict]) -> str | None:
 
 
 class EbookDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="getEbook",
@@ -358,16 +368,18 @@ class EbookDetailView(APIView):
         responses={200: EbookDetailResponseSerializer},
     )
     def get(self, request: Request, slug: str) -> Response:
-        student = cast(User, request.user)
+        student = learner_in(request)
 
         ebook = services.live_ebooks().filter(slug=slug).first()
         if ebook is None:
             return _not_found()
-        if not entitlements.has_feature(student, ebook.feature):
+        if not entitlements.grants_feature(student, ebook.feature):
+            return plan_needed()
+        if entitlements.on_trial(student) and not trial_content.allows(ebook):
             return plan_needed()
 
-        read = services.sections_read_by(student)
-        sections = list(services.ebook_sections(ebook))
+        read = trial_progress.sections_read_by(student)
+        sections = list(reachable(student, services.ebook_sections(ebook), trial_content.narrow_sections))
 
         pages = [
             {**services.section_in_the_contents(section, number, read), "blocks": services.blocks_of_section(section)}
@@ -384,7 +396,7 @@ class EbookDetailView(APIView):
 
 
 class EbookSectionReadView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="readEbookSection",
@@ -393,15 +405,18 @@ class EbookSectionReadView(APIView):
         responses={200: ReadResponseSerializer},
     )
     def post(self, request: Request, slug: str) -> Response:
-        student = cast(User, request.user)
+        student = learner_in(request)
 
         section = services.ebook_section(slug)
         if section is None:
             return _not_found()
-        if not entitlements.has_feature(student, section.ebook.feature):
+        if not entitlements.grants_feature(student, section.ebook.feature):
+            return plan_needed()
+        if entitlements.on_trial(student) and not trial_content.allows(section):
             return plan_needed()
 
-        services.mark_section_read(student, section)
+        trial_progress.mark_section_read(student, section)
+        trial_content.reconcile(student)
         return Response({"read": True})
 
 
@@ -743,7 +758,7 @@ def _sign_codes_in(questions: list) -> set[str]:
 class AnswerView(APIView):
     """Mark an answer and reveal what the right one was."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="checkAnswer",
@@ -752,7 +767,7 @@ class AnswerView(APIView):
         responses={200: AnswerResponseSerializer},
     )
     def post(self, request: Request) -> Response:
-        student = cast(User, request.user)
+        student = learner_in(request)
         feature = _answering_feature(student)
         if feature is None:
             return plan_needed()
@@ -777,7 +792,7 @@ class AnswerView(APIView):
 def _answering_feature(student) -> str | None:
     """What lets this student check an answer: practice, or the question checks inside lessons."""
     for feature in (Feature.PRACTICE, Feature.LESSONS):
-        if entitlements.has_feature(student, feature):
+        if entitlements.grants_feature(student, feature):
             return feature
     return None
 
@@ -820,6 +835,11 @@ def _wholly_included(student, exam: PracticeExam) -> tuple[bool, list]:
     return len(asked) == included, asked
 
 
+def exam_for(student, slug: str) -> PracticeExam | None:
+    exams = services.live(PracticeExam.objects.all())
+    return reachable(student, exams, trial_content.narrow_exams).filter(slug=slug).first()
+
+
 def _may_use_exam(student, exam: PracticeExam) -> tuple[bool, list]:
     """Whether this student may see or sit ``exam``, and the questions it asks when they may.
 
@@ -833,7 +853,7 @@ def _may_use_exam(student, exam: PracticeExam) -> tuple[bool, list]:
 class ExamListView(APIView):
     """The practice exams and mock tests on offer."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="listExams",
@@ -846,11 +866,12 @@ class ExamListView(APIView):
         responses={200: ExamListResponseSerializer},
     )
     def get(self, request: Request) -> Response:
-        student = cast(User, request.user)
-        if not entitlements.has_feature(student, Feature.EXAMS):
+        student = learner_in(request)
+        if not entitlements.grants_feature(student, Feature.EXAMS):
             return plan_needed()
 
         exams = services.live(PracticeExam.objects.all()).order_by("order", "title")
+        exams = reachable(student, exams, trial_content.narrow_exams)
         kind = request.query_params.get("kind")
         if entitlements.exams_from_mock_tests_only(student):
             # Practice exams can be sold separately; a mock package must not open them.
@@ -860,7 +881,7 @@ class ExamListView(APIView):
 
         exams = list(exams)
         hazards = services.hazard_totals_for(exams)
-        history = services.history_for(student, exams)
+        history = trial_progress.history_for(student, exams)
 
         listed = []
         for exam in exams:
@@ -874,7 +895,7 @@ class ExamListView(APIView):
 class ExamDetailView(APIView):
     """One exam to sit: its questions in order, without their answers."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="getExam",
@@ -882,11 +903,11 @@ class ExamDetailView(APIView):
         responses={200: ExamDetailResponseSerializer},
     )
     def get(self, request: Request, slug: str) -> Response:
-        student = cast(User, request.user)
-        if not entitlements.has_feature(student, Feature.EXAMS):
+        student = learner_in(request)
+        if not entitlements.grants_feature(student, Feature.EXAMS):
             return plan_needed()
 
-        exam = services.live(PracticeExam.objects.all()).filter(slug=slug).first()
+        exam = exam_for(student, slug)
         if exam is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -907,7 +928,7 @@ class ExamDetailView(APIView):
                     exam,
                     len(asked),
                     {"clipCount": len(clips), "hazardMaxScore": sum(clip.top_score for clip in clips)},
-                    services.history_for(student, [exam]).get(exam.pk),
+                    trial_progress.history_for(student, [exam]).get(exam.pk),
                 ),
                 "questions": [services.student_view_of_question(question) for question in asked],
                 "signs": sign_map(_sign_codes_in(asked)),
@@ -919,7 +940,7 @@ class ExamDetailView(APIView):
 class ExamSubmitView(APIView):
     """Mark a finished sitting."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="submitExam",
@@ -928,11 +949,11 @@ class ExamSubmitView(APIView):
         responses={200: ExamResultResponseSerializer},
     )
     def post(self, request: Request, slug: str) -> Response:
-        student = cast(User, request.user)
-        if not entitlements.has_feature(student, Feature.EXAMS):
+        student = learner_in(request)
+        if not entitlements.grants_feature(student, Feature.EXAMS):
             return plan_needed()
 
-        exam = services.live(PracticeExam.objects.all()).filter(slug=slug).first()
+        exam = exam_for(student, slug)
         if exam is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -952,21 +973,23 @@ class ExamSubmitView(APIView):
             submission.validated_data.get("hazardClicks"),
         )
 
-        # Claimed and recorded in one transaction: the claim locks the purchases it counts, so
-        # two sittings sent at once cannot both spend the last one.
+        # Claimed and recorded in one transaction: the claim locks the purchases — or the trial —
+        # that it counts, so two sittings sent at once cannot both spend the last one.
         with transaction.atomic():
-            charged_to = entitlements.claim_exam_sitting(student)
-            if charged_to is None:
+            claimed = entitlements.claim_sitting(student)
+            if claimed is None:
                 return no_sittings_left()
-            attempt = services.record_sitting(
+            attempt_id, time_taken = trial_progress.record_sitting(
                 student,
                 exam,
                 result,
                 submission.validated_data.get("timeTakenSeconds"),
-                subscription=charged_to,
+                subscription=claimed.subscription,
             )
 
-        return Response({**result, "attemptId": attempt.pk, "timeTakenSeconds": attempt.time_taken_seconds})
+        trial_content.reconcile(student)
+
+        return Response({**result, "attemptId": attempt_id, "timeTakenSeconds": time_taken})
 
 
 class ExamAttemptListView(APIView):
@@ -982,7 +1005,7 @@ class ExamAttemptListView(APIView):
         if not entitlements.has_feature(student, Feature.EXAMS):
             return plan_needed()
 
-        exam = services.live(PracticeExam.objects.all()).filter(slug=slug).first()
+        exam = exam_for(student, slug)
         if exam is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -1040,7 +1063,7 @@ class LessonCompleteView(APIView):
     not reading it — and the student pressing the button is the only thing that actually says so.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="completeLesson",
@@ -1049,7 +1072,7 @@ class LessonCompleteView(APIView):
         responses={200: DoneResponseSerializer},
     )
     def post(self, request: Request, slug: str) -> Response:
-        student = cast(User, request.user)
+        student = learner_in(request)
         subchapter = services.live_lesson(slug)
         if subchapter is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -1057,7 +1080,8 @@ class LessonCompleteView(APIView):
         if not entitlements.can_view(student, subchapter, feature=Feature.LESSONS):
             return plan_needed()
 
-        services.mark_lesson_done(student, subchapter)
+        trial_progress.mark_lesson_done(student, subchapter)
+        trial_content.reconcile(student)
         return Response({"done": True})
 
 
@@ -1133,7 +1157,7 @@ class SavedQuestionView(APIView):
 class ProgressView(APIView):
     """How the student is getting on, for the Today screen."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="getProgress",
@@ -1141,13 +1165,13 @@ class ProgressView(APIView):
         responses={200: ProgressSummaryResponseSerializer},
     )
     def get(self, request: Request) -> Response:
-        return Response(services.progress_summary(cast(User, request.user)))
+        return Response(trial_progress.progress_summary(learner_in(request)))
 
 
 class HazardClipListView(APIView):
     """The hazard clips a student can practise with."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="listHazardClips",
@@ -1155,43 +1179,44 @@ class HazardClipListView(APIView):
         responses={200: HazardClipListResponseSerializer},
     )
     def get(self, request: Request) -> Response:
-        student = cast(User, request.user)
-        if not entitlements.has_feature(student, Feature.HAZARD):
+        student = learner_in(request)
+        if not entitlements.grants_feature(student, Feature.HAZARD):
             return plan_needed()
 
         listing = services.live(
             HazardClip.objects.select_related("media").prefetch_related("windows", "media__subtitles")
         )
+        listing = reachable(student, listing, trial_content.narrow_clips)
         clips = list(listing.order_by("order", "title"))
-        stats = services.hazard_stats_for(student, clips)
+        stats = trial_progress.hazard_stats_for(student, clips)
         return Response({"clips": [services.student_view_of_clip(clip, stats[clip.pk]) for clip in clips]})
 
 
 class HazardClipView(APIView):
     """One clip to watch."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(operation_id="getHazardClip", summary="Watch a hazard clip", responses={200: HazardClipSerializer})
     def get(self, request: Request, slug: str) -> Response:
-        student = cast(User, request.user)
+        student = learner_in(request)
         clip = self._find(student, slug)
         if clip is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        stats = services.hazard_stats_for(student, [clip])
+        stats = trial_progress.hazard_stats_for(student, [clip])
         return Response(services.student_view_of_clip(clip, stats[clip.pk]))
 
     def _find(self, student, slug: str):
-        if not entitlements.has_feature(student, Feature.HAZARD):
+        if not entitlements.grants_feature(student, Feature.HAZARD):
             return None
         clips = HazardClip.objects.select_related("media").prefetch_related("windows", "media__subtitles")
-        return services.live(clips).filter(slug=slug).first()
+        return reachable(student, services.live(clips), trial_content.narrow_clips).filter(slug=slug).first()
 
 
 class HazardAttemptView(APIView):
     """Score an attempt at a clip."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="submitHazardAttempt",
@@ -1200,11 +1225,12 @@ class HazardAttemptView(APIView):
         responses={200: HazardAttemptResponseSerializer},
     )
     def post(self, request: Request, slug: str) -> Response:
-        student = cast(User, request.user)
-        if not entitlements.has_feature(student, Feature.HAZARD):
+        student = learner_in(request)
+        if not entitlements.grants_feature(student, Feature.HAZARD):
             return plan_needed()
 
-        clip = services.live(HazardClip.objects.prefetch_related("windows")).filter(slug=slug).first()
+        clips = services.live(HazardClip.objects.prefetch_related("windows"))
+        clip = reachable(student, clips, trial_content.narrow_clips).filter(slug=slug).first()
         if clip is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -1213,5 +1239,6 @@ class HazardAttemptView(APIView):
 
         # Scored on the server: the client was never told when the hazards were.
         result = services.score_clip(clip, attempt.validated_data["clicks"])
-        services.record_hazard_attempt(student, clip, result)
+        trial_progress.record_hazard_attempt(student, clip, result)
+        trial_content.reconcile(student)
         return Response(result)

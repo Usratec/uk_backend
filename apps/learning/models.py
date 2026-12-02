@@ -1189,3 +1189,63 @@ def _unused_ebook_slug(base: str, exclude=None) -> str:
         suffix += 1
         candidate = f"{base}-{suffix}"
     return candidate
+
+
+class GuestProgress(TimestampedModel):
+    session = models.ForeignKey(
+        "accounts.GuestSession",
+        on_delete=models.CASCADE,
+        related_name="progress",
+        help_text="The guest who did it.",
+    )
+    subchapter = models.ForeignKey(Subchapter, on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+    section = models.ForeignKey(EbookSection, on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+    clip = models.ForeignKey(HazardClip, on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+    exam = models.ForeignKey(PracticeExam, on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+
+    result = models.JSONField(
+        default=dict,
+        blank=True,
+        editable=False,
+        help_text="What it scored, as it was marked. Empty for an item that is only done or not.",
+    )
+    recorded_at = models.DateTimeField(
+        default=timezone.now,
+        help_text="When the guest did it, so the account keeps the date they earned.",
+    )
+
+    class Meta:
+        ordering = ["-recorded_at"]
+        verbose_name = "guest trial progress"
+        verbose_name_plural = "guest trial progress"
+        indexes = [models.Index(fields=["session", "-recorded_at"])]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session", "subchapter"],
+                condition=models.Q(subchapter__isnull=False),
+                name="one_guest_row_per_lesson",
+            ),
+            models.UniqueConstraint(
+                fields=["session", "section"],
+                condition=models.Q(section__isnull=False),
+                name="one_guest_row_per_section",
+            ),
+            models.UniqueConstraint(
+                fields=["session", "exam"],
+                condition=models.Q(exam__isnull=False),
+                name="one_guest_row_per_exam",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(subchapter__isnull=False, section__isnull=True, clip__isnull=True, exam__isnull=True)
+                    | models.Q(subchapter__isnull=True, section__isnull=False, clip__isnull=True, exam__isnull=True)
+                    | models.Q(subchapter__isnull=True, section__isnull=True, clip__isnull=False, exam__isnull=True)
+                    | models.Q(subchapter__isnull=True, section__isnull=True, clip__isnull=True, exam__isnull=False)
+                ),
+                name="guest_progress_names_exactly_one_item",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        item = self.subchapter or self.section or self.clip or self.exam
+        return f"Guest {self.session_id} · {item}"
