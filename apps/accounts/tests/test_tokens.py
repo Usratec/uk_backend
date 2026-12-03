@@ -3,9 +3,11 @@
 from datetime import timedelta
 
 import pytest
+from django.core.cache import cache
 from django.urls import reverse
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from apps.accounts import services
 from apps.accounts.services import SHORT_REFRESH_LIFETIME
 
 from .conftest import PASSWORD
@@ -72,6 +74,7 @@ class TestRefresh:
     def test_the_old_token_stops_working(self, api, user):
         tokens = login(api, user)
         api.post(REFRESH_URL, {"refresh": tokens["refresh"]}, format="json")
+        cache.delete(services._replay_key(tokens["refresh"]))
 
         reused = api.post(REFRESH_URL, {"refresh": tokens["refresh"]}, format="json")
 
