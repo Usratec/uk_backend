@@ -46,8 +46,12 @@ existing task role and receives a supplementary policy for those prefixes.
    been reported to reject origins that are not ordinary HTTPS URLs: if the change
    set fails on `capacitor://localhost`, keep it out of `AllowedOrigins` and add a
    viewer-response CloudFront Function that echoes an allow-listed `Origin`
-   together with `Vary: Origin`. Credentials are **not** allowed any more: no
-   request to the distribution carries a cookie.
+   together with `Vary: Origin`. Credentials stay allowed, although no request to
+   the distribution carries a cookie any more: the stack is updated before the web
+   service, and a browser blocks the entire response when a player still asks for
+   credentials and the answer refuses them. Withdrawing that permission is a later,
+   separate change, once no deployed backend reports `withCredentials: true` and the
+   storefront no longer sends credentials with manifest or segment requests.
    The distribution keeps `Origin` in its cache key, because the response headers
    policy echoes the requesting origin and a cached answer for one origin must
    never be served to another. The signature parameters are deliberately **out**

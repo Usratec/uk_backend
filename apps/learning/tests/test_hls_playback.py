@@ -1,16 +1,19 @@
 import base64
+import json
+from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.integrations import cloudfront
 from apps.learning import hls, key_auth, media_processing
 from apps.learning.models import MediaAsset
 from apps.learning.tests.conftest import sign_in
-from apps.learning.tests.test_video_playback import KEY, key_url, playback_url, ready_video
+from apps.learning.tests.test_video_playback import KEY, a_pass, key_url, playback_url, ready_video
 
 pytestmark = pytest.mark.django_db
 
@@ -285,9 +288,8 @@ class TestWhoMayFetchAPlaylist:
 
         assert response.status_code == 401
 
-    def test_an_expired_pass_is_refused(self, api, streaming, student, settings):
-        settings.CLOUDFRONT_SIGNED_TTL_SECONDS = -1
-        token = key_auth.issue(user=student(), asset=streaming)
+    def test_an_expired_pass_is_refused(self, api, streaming, student):
+        token = a_pass(student(), streaming, lasting=timedelta(seconds=-1))
 
         response = api.get(f"{playlist_url(streaming.upload_token, 'master.m3u8')}?{key_auth.PASS_PARAM}={token}")
 
@@ -303,7 +305,7 @@ class TestWhoMayFetchAPlaylist:
         other = ready_video("Something they never bought")
         MediaAsset.objects.filter(pk=other.pk).update(hls_prefix=other.hls_prefix)
         store_playlists(bucket, other)
-        token = key_auth.issue(user=student(), asset=streaming)
+        token = a_pass(student(), streaming)
 
         response = api.get(f"{playlist_url(other.upload_token, 'master.m3u8')}?{key_auth.PASS_PARAM}={token}")
 
@@ -313,7 +315,7 @@ class TestWhoMayFetchAPlaylist:
     def test_a_pass_for_one_video_does_not_open_another_s_key(self, api, streaming, student):
         other = ready_video("Something they never bought")
         MediaAsset.objects.filter(pk=other.pk).update(hls_key=KEY)
-        token = key_auth.issue(user=student(), asset=streaming)
+        token = a_pass(student(), streaming)
 
         response = api.get(f"{key_url(other.upload_token)}?{key_auth.PASS_PARAM}={token}")
 
@@ -444,6 +446,47 @@ class TestTheRealRunLayout:
         policy = policy_in(lines_of(body)[0])
         assert f"/{media_processing.hls_prefix_for(with_job)}/*" in policy
         assert with_job.hls_prefix in with_job.hls_master_key
+
+
+class TestAPassCannotExtendItself:
+    def served(self, api, asset, name: str, token: str) -> str:
+        response = api.get(f"{playlist_url(asset.upload_token, name)}?{key_auth.PASS_PARAM}={token}")
+
+        assert response.status_code == 200
+        return response.content.decode()
+
+    def expiry_of(self, segment: str) -> int:
+        statement = json.loads(policy_in(segment))["Statement"][0]
+        return int(statement["Condition"]["DateLessThan"]["AWS:EpochTime"])
+
+    def test_the_playlists_it_fetches_carry_the_very_same_pass(self, api, streaming, student):
+        token = a_pass(student(), streaming, lasting=timedelta(minutes=1))
+
+        body = self.served(api, streaming, "master.m3u8", token)
+
+        for child in lines_of(body):
+            assert auth_of(child)[key_auth.PASS_PARAM] == [token]
+
+    def test_the_key_url_it_is_given_carries_the_very_same_pass(self, api, streaming, student):
+        token = a_pass(student(), streaming, lasting=timedelta(minutes=1))
+
+        body = self.served(api, streaming, "720p/index.m3u8", token)
+
+        assert auth_of(uris_in_tags(body)[0])[key_auth.PASS_PARAM] == [token]
+
+    def test_the_segments_it_reaches_stop_working_when_the_pass_does(self, api, streaming, student):
+        deadline = timezone.now() + timedelta(minutes=1)
+        token = key_auth.issue(user=student(), asset=streaming, expires_at=deadline)
+
+        body = self.served(api, streaming, "720p/index.m3u8", token)
+
+        assert self.expiry_of(lines_of(body)[0]) == int(deadline.timestamp())
+
+    def test_a_bearer_token_is_still_answered_with_a_full_window(self, learner, streaming, settings):
+        body = learner.get(playlist_url(streaming.upload_token, "720p/index.m3u8")).content.decode()
+
+        granted = self.expiry_of(lines_of(body)[0]) - int(timezone.now().timestamp())
+        assert granted > settings.CLOUDFRONT_SIGNED_TTL_SECONDS - 60
 
 
 class TestTheRewriterItself:

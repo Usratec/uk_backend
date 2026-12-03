@@ -1,7 +1,9 @@
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from django.conf import settings
 from django.core import signing
+from django.utils import timezone
 from drf_spectacular.extensions import OpenApiAuthenticationExtension
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.request import Request
@@ -16,10 +18,16 @@ SALT = "apps.learning.key_auth"
 @dataclass(frozen=True)
 class MediaPass:
     media_id: str
+    expires_at: datetime
+    token: str
 
 
-def issue(*, user, asset) -> str:
-    return signing.dumps({"user": user.pk, "media": str(asset.upload_token)}, salt=SALT, compress=True)
+def issue(*, user, asset, expires_at: datetime) -> str:
+    return signing.dumps(
+        {"user": user.pk, "media": str(asset.upload_token), "exp": int(expires_at.timestamp())},
+        salt=SALT,
+        compress=True,
+    )
 
 
 def holder_of(token: str, *, max_age_seconds: int) -> tuple[User, MediaPass] | None:
@@ -32,13 +40,22 @@ def holder_of(token: str, *, max_age_seconds: int) -> tuple[User, MediaPass] | N
 
     holder = payload.get("user")
     media_id = str(payload.get("media") or "")
-    if not isinstance(holder, int) or not media_id:
+    deadline = payload.get("exp")
+    if not isinstance(holder, int) or not media_id or not isinstance(deadline, int):
+        return None
+
+    expires_at = datetime.fromtimestamp(deadline, tz=UTC)
+    if expires_at <= timezone.now():
         return None
 
     user = User.objects.filter(pk=holder, is_active=True).first()
     if user is None:
         return None
-    return user, MediaPass(media_id=media_id)
+    return user, MediaPass(media_id=media_id, expires_at=expires_at, token=token)
+
+
+def pass_of(auth) -> MediaPass | None:
+    return auth if isinstance(auth, MediaPass) else None
 
 
 def covers(auth, asset) -> bool:
