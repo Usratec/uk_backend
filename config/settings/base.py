@@ -190,6 +190,7 @@ REST_FRAMEWORK = {
         "promo_code": "60/hour",
         "order_status": "60/hour",
         "ebook_sample_request": "10/hour",
+        "trial_start": "20/hour",
         "contact_anon": "5/hour",
         "contact_user": "10/hour",
     },
@@ -216,6 +217,7 @@ SPECTACULAR_SETTINGS = {
         "QuestionTypeEnum": "apps.learning.models.QuestionType.choices",
         "OrderStatusEnum": "apps.billing.models.OrderStatus.choices",
         "VideoProcessingStatusEnum": "apps.learning.models.VideoProcessingStatus.choices",
+        "TrialStatusEnum": "apps.entitlements.models.TRIAL_STATUS_CHOICES",
     },
     # Serve the UI bundles from our own static files instead of jsDelivr's `@latest`, which would
     # run whatever those packages happened to publish inside our origin.
@@ -669,6 +671,7 @@ JAZZMIN_SETTINGS = {
         "accounts": "fas fa-users",
         "accounts.User": "fas fa-user",
         "accounts.SecurityToken": "fas fa-key",
+        "accounts.GuestSession": "fas fa-user-clock",
         "catalog": "fas fa-box",
         "catalog.Package": "fas fa-box",
         "billing": "fas fa-credit-card",
@@ -677,6 +680,7 @@ JAZZMIN_SETTINGS = {
         "billing.StripeEvent": "fas fa-exchange-alt",
         "entitlements": "fas fa-id-card",
         "entitlements.Subscription": "fas fa-id-card",
+        "entitlements.Trial": "fas fa-hourglass-half",
         # Every Learning model is listed. Anything missing falls through to a plain dot, which
         # tells staff nothing and makes a sidebar of a dozen entries hard to scan.
         "learning": "fas fa-graduation-cap",

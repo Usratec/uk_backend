@@ -25,7 +25,7 @@ from apps.learning.media_serializers import (
     VideoUploadStartSerializer,
 )
 from apps.learning.models import MediaAsset, MediaKind
-from apps.learning.permissions import CanManageMedia
+from apps.learning.permissions import CanManageMedia, IsLearner, learner_in
 from apps.staff.authz import PermissionDeniedError
 
 logger = logging.getLogger(__name__)
@@ -236,7 +236,7 @@ class VideoStatusView(APIView):
 class MediaPlaybackView(APIView):
     """Short-lived permission for this learner to play this video."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="getMediaPlayback",
@@ -244,7 +244,7 @@ class MediaPlaybackView(APIView):
         responses={200: PlaybackResponseSerializer, 402: None, 404: None, 409: None},
     )
     def get(self, request: Request, media_id) -> Response:
-        student = cast(User, request.user)
+        student = learner_in(request)
         asset = media_processing.media_for_playback(media_id)
         if asset is None or asset.kind != MediaKind.VIDEO:
             return _error(NOT_FOUND, status.HTTP_404_NOT_FOUND)
@@ -284,7 +284,7 @@ class MediaPlaybackView(APIView):
         if signed:
             response.set_cookie(
                 key_auth.COOKIE_NAME,
-                key_auth.issue(user=student),
+                key_auth.issue(learner=student),
                 domain=settings.CLOUDFRONT_COOKIE_DOMAIN or None,
                 expires=playback.expires_at,
                 path="/",
@@ -297,7 +297,7 @@ class MediaPlaybackView(APIView):
 
 class MediaKeyView(APIView):
     authentication_classes = [JWTAuthentication, key_auth.MediaKeyCookieAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsLearner]
 
     @extend_schema(
         operation_id="getMediaKey",
@@ -310,7 +310,7 @@ class MediaKeyView(APIView):
         responses={200: OpenApiTypes.BINARY, 401: None, 403: None, 404: None},
     )
     def get(self, request: Request, media_id) -> HttpResponse:
-        student = cast(User, request.user)
+        student = learner_in(request)
         asset = media_processing.media_for_playback(media_id)
         if asset is None or not asset.hls_key:
             return _error(NOT_FOUND, status.HTTP_404_NOT_FOUND)

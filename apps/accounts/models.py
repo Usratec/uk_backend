@@ -1,6 +1,7 @@
 import hashlib
 import secrets
 from datetime import timedelta
+from uuid import uuid4
 
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.core.validators import RegexValidator
@@ -168,6 +169,49 @@ class User(AbstractBaseUser, PermissionsMixin, TimestampedModel):
     @property
     def has_google_auth(self) -> bool:
         return self.auth_method == AuthMethod.GOOGLE or bool(self.google_id)
+
+
+class GuestSession(TimestampedModel):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    token_hash = models.CharField(max_length=64, unique=True, editable=False)
+    claimed_by = models.ForeignKey(
+        "accounts.User",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="guest_sessions",
+        help_text="The account this session's progress was moved onto. Empty while still a guest.",
+    )
+    claimed_at = models.DateTimeField(null=True, blank=True, help_text="When the account claimed this session.")
+    last_seen_at = models.DateTimeField(
+        default=timezone.now,
+        help_text="When this session was last used, so stale ones can be cleared out.",
+    )
+    created_ip = models.CharField(
+        max_length=45,
+        blank=True,
+        default="",
+        help_text="Recorded for abuse investigations only. It never decides trial eligibility.",
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["claimed_by"])]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(claimed_by__isnull=True, claimed_at__isnull=True)
+                | models.Q(claimed_by__isnull=False, claimed_at__isnull=False),
+                name="guest_session_claim_is_dated",
+            )
+        ]
+
+    def __str__(self) -> str:
+        owner = self.claimed_by
+        return f"Guest {self.pk}" + (f" → {owner.email}" if owner is not None else "")
+
+    @property
+    def is_claimed(self) -> bool:
+        return self.claimed_by_id is not None
 
 
 class TokenPurpose(models.TextChoices):

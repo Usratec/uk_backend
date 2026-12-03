@@ -64,12 +64,13 @@ container start, so scaling out can't run them concurrently.
 | Notifications | `GET /api/notifications/`, `POST /api/notifications/read-all/`, `POST /api/notifications/<id>/read/` |
 | Learning | `GET /api/learn/topics/`, `GET /api/learn/lessons/<slug>/`, `POST /api/learn/videos/<slug>/progress/`, `GET /api/learn/offline/practice/`, `POST /api/learn/answers/batch/` (and the rest of `/api/learn/`) |
 | Public e-books | `GET /api/learn/ebook/public/`, `GET /api/learn/ebook/public/samples/<slug>/`, `POST /api/learn/ebook/public/sample-request/` |
+| Free trial | `GET /api/learn/trial/`, `POST /api/learn/trial/start/`, `POST /api/learn/guest/claim/` |
 | Documentation | `/api/swagger/`, `/api/redoc/`, `/api/schema/` |
 | Admin | `/api/admin/` |
 
 The catalogue, site-content and public e-book reads are public and unpaginated: the pages that show
-them show them all at once, and unpublished items are never returned. Everything else needs a
-token.
+them show them all at once, and unpublished items are never returned. So are `GET /api/learn/topics/`
+and the two read-only trial endpoints. Everything else needs a token, or a guest session token.
 
 The blog is the one public list that *is* paginated, because it grows without limit: `GET /api/blog/`
 returns ten posts a page (`?page=`, `?page_size=` up to 50) and filters on `?category=<slug>` and
@@ -323,6 +324,25 @@ ended" notices are skipped only when another purchase carries on and unlocks at 
 a course ending under live mock tests is still announced, and mock tests ending mid-course are not.
 Material limited to certain packages is open when any live package that unlocks that part of the
 product is listed.
+
+### The free trial
+
+A 48-hour trial, startable without an account. `POST /api/learn/trial/start/` with no token makes a
+guest session and returns `guestToken` once; the client sends it back in `X-Guest-Token`. Only its
+hash is stored, and a guest is not a `User` — fourteen learning views opt into reading it through
+`IsLearner`, nothing else does. With a bearer token the same endpoint starts the trial on the
+account, and a live subscriber is refused 409.
+
+It unlocks the first live chapter, hazard clip, mock test (one sitting) and e-book chapter,
+resolved from the database in display order rather than by id (`learning/trial_content.py`).
+Everything else stays locked, gated through `entitlements.services.grants_feature` so there is no
+second access path. `status` is computed from stored timestamps — expired at 48 hours, completed
+early once all four are done — and `Trial.user`/`Trial.guest` are one-to-one, so the database
+itself refuses a second trial; signing up keeps the existing one, linked by `GuestSession.claimed_by`.
+
+A guest's work sits in one table, `GuestProgress`. `POST /api/learn/guest/claim/` (bearer token
+*and* guest token) replays it through the usual `services` functions and deletes it, so a repeat
+call is a no-op and rows the account already had are left alone.
 
 ### Packages and features
 

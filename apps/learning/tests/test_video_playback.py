@@ -695,7 +695,7 @@ class TestTheSafariCookie:
         assert response.status_code == 401
 
     def test_an_expired_pass_is_refused(self, student):
-        token = key_auth.issue(user=student())
+        token = key_auth.issue(learner=student())
 
         assert key_auth.holder_of(token, max_age_seconds=-1) is None
 

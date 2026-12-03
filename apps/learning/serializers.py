@@ -19,6 +19,7 @@ from django.utils import timezone
 from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_field
 from rest_framework import serializers
 
+from apps.entitlements.models import TRIAL_STATUS_CHOICES
 from apps.learning.models import (
     ExamKind,
     HazardVoidReason,
@@ -1069,3 +1070,64 @@ class HazardAttemptResponseSerializer(serializers.Serializer):
         help_text="Why the attempt was voided, or null when it counted.",
     )
     hazards = HazardResultSerializer(many=True, help_text="Every hazard, spotted or not, with its timing.")
+
+
+class TrialContentSerializer(serializers.Serializer):
+    topicSlug = serializers.SlugField(allow_null=True, help_text="The one topic a trial opens.")  # noqa: N815
+    hazardClipSlug = serializers.SlugField(allow_null=True)  # noqa: N815
+    mockTestSlug = serializers.SlugField(allow_null=True)  # noqa: N815
+    ebookSectionSlug = serializers.SlugField(allow_null=True)  # noqa: N815
+
+
+class TrialProgressSerializer(serializers.Serializer):
+    chapter = serializers.BooleanField(allow_null=True)
+    hazardClip = serializers.BooleanField(allow_null=True)  # noqa: N815
+    mockTest = serializers.BooleanField(allow_null=True)  # noqa: N815
+    ebookSection = serializers.BooleanField(allow_null=True)  # noqa: N815
+
+
+class TrialStatusResponseSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(
+        choices=TRIAL_STATUS_CHOICES,
+        help_text="`not_started` when there is no trial, otherwise where this one has got to.",
+    )
+    eligible = serializers.BooleanField(help_text="Whether a trial can be started right now.")
+    startedAt = serializers.DateTimeField(allow_null=True)  # noqa: N815
+    expiresAt = serializers.DateTimeField(  # noqa: N815
+        allow_null=True, help_text="48 hours after it started, decided by the server."
+    )
+    completedAt = serializers.DateTimeField(  # noqa: N815
+        allow_null=True, help_text="Set when all four items were finished, which ends the trial early."
+    )
+    secondsRemaining = serializers.IntegerField(  # noqa: N815
+        help_text="Seconds left at the moment of this response. Zero once the trial is over, however it ended."
+    )
+    durationHours = serializers.IntegerField(help_text="How long a trial runs. Always 48.")  # noqa: N815
+    content = TrialContentSerializer()
+    progress = TrialProgressSerializer()
+    hasSubscription = serializers.BooleanField(  # noqa: N815
+        help_text="True when a purchase is already granting access, which no trial affects."
+    )
+
+
+class TrialStartResponseSerializer(TrialStatusResponseSerializer):
+    guestToken = serializers.CharField(  # noqa: N815
+        allow_null=True,
+        help_text=(
+            "The session token for a trial started without an account. Send it back in the "
+            "`X-Guest-Token` header on every later request, and keep it until the progress has "
+            "been claimed. Null when the trial was started by a signed-in student."
+        ),
+    )
+
+
+class GuestClaimResponseSerializer(serializers.Serializer):
+    claimed = serializers.BooleanField()
+    moved = serializers.DictField(
+        child=serializers.IntegerField(), help_text="How many rows of each kind were moved onto the account."
+    )
+    kept = serializers.DictField(
+        child=serializers.IntegerField(),
+        help_text="How many of the guest's rows were dropped because the account already had them.",
+    )
+    trial = TrialStatusResponseSerializer(help_text="The account's trial after the claim, which may be the guest's.")
