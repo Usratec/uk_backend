@@ -51,6 +51,7 @@ container start, so scaling out can't run them concurrently.
 | Area | Paths |
 |---|---|
 | Health | `GET /api/healthcheck/` |
+| Mobile app version | `GET /api/app/version/` |
 | Authentication | `POST /api/auth/register/`, `login/`, `logout/`, `token/refresh/`, `password/reset/`, `password/reset/confirm/`; `GET /api/auth/email/verify/`, `POST /api/auth/email/verify/resend/` |
 | Google sign-in | `POST /api/auth/google/`, `POST /api/auth/google/link/` |
 | Catalogue | `GET /api/packages/?product_line=course\|mock_tests`, `GET /api/packages/<slug>/` |
