@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 
 PURCHASE_EVENT = "purchase"
 
+ENGAGEMENT_TIME_MSEC = 1
+
 ITEM_CATEGORIES = {
     ProductLine.COURSE: "theory_course",
     ProductLine.MOCK_TESTS: "mock_tests",
@@ -58,6 +60,7 @@ def purchase_payload(order: Order) -> dict:
         "transaction_id": str(order.id),
         "value": amount,
         "currency": CHECKOUT_CURRENCY.upper(),
+        "engagement_time_msec": ENGAGEMENT_TIME_MSEC,
         "items": [
             {
                 "item_id": package.slug,
