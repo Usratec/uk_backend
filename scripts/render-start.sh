@@ -80,6 +80,7 @@ gunicorn config.wsgi:application \
     --threads "${WEB_THREADS:-8}" \
     --timeout 60 \
     --access-logfile - \
+    --access-logformat '%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(f)s" "%(a)s"' \
     --error-logfile - &
 pids+=($!)
 

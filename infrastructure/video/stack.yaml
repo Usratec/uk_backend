@@ -171,9 +171,14 @@ Resources:
         Name:
           Fn::Sub: ${AWS::StackName}-video
         CorsConfig:
-          # Playback is authorized by the signed URL, not by a cookie, so no request to this
-          # distribution carries credentials and none may be allowed to.
-          AccessControlAllowCredentials: false
+          # Playback is authorized by the signed URL, not by a cookie, so nothing needs this any
+          # more. It stays allowed through the rollout: the stack is updated before the web
+          # service, and a browser blocks the whole response when a player still asks for
+          # credentials and the answer says they are not allowed. Turn it off in a later change,
+          # once no deployed backend reports withCredentials: true and the storefront has stopped
+          # sending them. Allowing credentials is safe only because the origins are named
+          # explicitly: a wildcard origin would make this combination invalid.
+          AccessControlAllowCredentials: true
           AccessControlAllowHeaders:
             Items:
             - Range

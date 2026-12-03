@@ -34,9 +34,9 @@ class TestAllowedOrigins:
     def test_the_cdn_answers_the_origins_the_stack_was_given(self):
         assert "AccessControlAllowOrigins:\n            Items:\n              Ref: AllowedOrigins" in STACK
 
-    def test_the_cdn_no_longer_allows_credentials_because_no_cookie_is_sent(self):
-        assert "AccessControlAllowCredentials: false" in STACK
-        assert "AccessControlAllowCredentials: true" not in STACK
+    def test_credentials_stay_allowed_so_a_player_on_the_old_backend_is_not_broken(self):
+        assert "AccessControlAllowCredentials: true" in STACK
+        assert "AccessControlAllowCredentials: false" not in STACK
 
     def test_the_origin_is_in_the_cache_key_so_one_app_s_cors_answer_is_not_served_to_another(self):
         assert "HeaderBehavior: whitelist" in STACK

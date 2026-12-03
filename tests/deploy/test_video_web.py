@@ -86,6 +86,16 @@ def test_mutable_image_and_missing_container_are_rejected():
         run(task)
 
 
+def test_the_access_log_records_the_path_without_the_pass_in_the_query_string():
+    command = run()["containerDefinitions"][0]["command"]
+
+    assert "--access-logformat" in command
+    log_format = command[command.index("--access-logformat") + 1]
+    assert "%(U)s" in log_format
+    assert "%(r)s" not in log_format
+    assert "%(q)s" not in log_format
+
+
 def test_no_cloudfront_cookie_setting_is_written_any_more():
     container = run()["containerDefinitions"][0]
 

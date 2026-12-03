@@ -725,7 +725,9 @@ token works on these endpoints too, which is what the web player uses.
 
 The authorization is a bearer credential: anyone holding an unexpired URL can fetch what its
 policy covers until it expires. It is scoped to one video's folder, it is `private, no-store` all
-the way back, and nothing logs a whole signed URL or a signature.
+the way back, and nothing logs a whole signed URL or a signature. Because the pass travels in a
+query string, the access log is configured to record the path without it; anything proxying the API
+has to be checked for the same thing.
 
 **The frame rate is never changed.** A hazard clip's hazard windows are counted in frames, so the
 pipeline encodes every output at exactly the rate the source arrived at — `fps=30000/1001` stays

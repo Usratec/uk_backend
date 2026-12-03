@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+ACCESS_LOG_FORMAT = '%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(f)s" "%(a)s"'
+
 READ_ONLY_FIELDS = {
     "taskDefinitionArn",
     "revision",
@@ -71,6 +73,8 @@ def configure(task, outputs, *, container_name, region, api_host, image):
         "60",
         "--access-logfile",
         "-",
+        "--access-logformat",
+        ACCESS_LOG_FORMAT,
         "--error-logfile",
         "-",
     ]

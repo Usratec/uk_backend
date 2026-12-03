@@ -298,7 +298,9 @@ class MediaPlaylistView(APIView):
             return _error(NO_ACCESS, status.HTTP_403_FORBIDDEN)
 
         try:
-            playlist = media_processing.playlist_for(student=student, asset=asset, name=name)
+            playlist = media_processing.playlist_for(
+                student=student, asset=asset, name=name, held=key_auth.pass_of(request.auth)
+            )
         except media_processing.PlaylistUnavailableError:
             return _error(NOT_READY, status.HTTP_409_CONFLICT)
         except s3_client.ObjectStorageError:

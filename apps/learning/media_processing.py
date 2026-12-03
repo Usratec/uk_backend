@@ -377,7 +377,7 @@ def playback_for(*, student, asset: MediaAsset) -> Playback:
             url=playlist_url_for(
                 asset,
                 name=MASTER_PLAYLIST_NAME,
-                media_pass=key_auth.issue(user=student, asset=asset),
+                media_pass=key_auth.issue(user=student, asset=asset, expires_at=expires_at),
             ),
             auth=auth.as_params(),
             expires_at=expires_at,
@@ -405,7 +405,7 @@ def playback_for(*, student, asset: MediaAsset) -> Playback:
     )
 
 
-def playlist_for(*, student, asset: MediaAsset, name: str) -> str:
+def playlist_for(*, student, asset: MediaAsset, name: str, held: key_auth.MediaPass | None = None) -> str:
     if playback_kind(asset) != PLAYBACK_HLS:
         raise PlaylistUnavailableError("This video has no playlists to serve.")
 
@@ -418,9 +418,14 @@ def playlist_for(*, student, asset: MediaAsset, name: str) -> str:
 
     folder = posixpath.dirname(key)
 
-    expires_at = timezone.now() + timedelta(seconds=settings.CLOUDFRONT_SIGNED_TTL_SECONDS)
+    if held is not None:
+        expires_at = held.expires_at
+        media_pass = held.token
+    else:
+        expires_at = timezone.now() + timedelta(seconds=settings.CLOUDFRONT_SIGNED_TTL_SECONDS)
+        media_pass = key_auth.issue(user=student, asset=asset, expires_at=expires_at)
+
     auth = signed_auth_for(asset, expires_at=expires_at)
-    media_pass = key_auth.issue(user=student, asset=asset)
 
     def resolve(uri: str, tag: str) -> str:
         if tag in hls.KEY_TAGS:

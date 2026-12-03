@@ -1,5 +1,6 @@
 import base64
 import json
+from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -7,6 +8,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework.test import APIClient
 
@@ -36,6 +38,10 @@ def playback_url(media_id) -> str:
 
 def the_pass(body: dict) -> str:
     return parse_qs(urlsplit(body["url"]).query)[key_auth.PASS_PARAM][0]
+
+
+def a_pass(user, asset, *, lasting: timedelta = timedelta(hours=1)) -> str:
+    return key_auth.issue(user=user, asset=asset, expires_at=timezone.now() + lasting)
 
 
 def lesson_url(slug: str) -> str:
@@ -820,13 +826,19 @@ class TestThePassAPlayerCarriesInAUrl:
 
     def test_an_expired_pass_is_refused(self, student, lesson_video):
         _, asset = lesson_video
-        token = key_auth.issue(user=student(), asset=asset)
+        token = a_pass(student(), asset)
 
         assert key_auth.holder_of(token, max_age_seconds=-1) is None
 
+    def test_a_pass_whose_own_deadline_has_passed_is_refused(self, student, lesson_video):
+        _, asset = lesson_video
+        token = a_pass(student(), asset, lasting=timedelta(seconds=-1))
+
+        assert key_auth.holder_of(token, max_age_seconds=3600) is None
+
     def test_a_pass_says_which_video_it_is_for(self, student, lesson_video):
         _, asset = lesson_video
-        held = key_auth.holder_of(key_auth.issue(user=student(), asset=asset), max_age_seconds=60)
+        held = key_auth.holder_of(a_pass(student(), asset), max_age_seconds=60)
 
         assert held is not None
         _, scope = held
