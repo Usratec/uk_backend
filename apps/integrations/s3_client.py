@@ -171,6 +171,23 @@ def head_object(*, key: str) -> StoredObject | None:
     )
 
 
+def read_object(*, key: str, maximum_bytes: int) -> bytes | None:
+    try:
+        response = _client().get_object(Bucket=_bucket(), Key=key, Range=f"bytes=0-{maximum_bytes}")
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") in MISSING_KEY_CODES:
+            return None
+        raise _fail("read the stored playlist", error) from error
+    except BotoCoreError as error:
+        raise _fail("read the stored playlist", error) from error
+
+    with response["Body"] as body:
+        content = body.read(maximum_bytes + 1)
+    if len(content) > maximum_bytes:
+        raise ObjectStorageError("The stored playlist is larger than a playlist may be.")
+    return content
+
+
 def download_to(*, key: str, destination: str) -> None:
     try:
         prefixes = (settings.VIDEO_UPLOAD_PREFIX, settings.VIDEO_HLS_PREFIX)

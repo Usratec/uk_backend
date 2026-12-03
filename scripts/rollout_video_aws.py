@@ -13,6 +13,29 @@ from scripts.configure_video_web import configure
 ACCOUNT = "501588779980"
 
 
+def declared_parameters(cloudformation, body: str) -> list[dict]:
+    return cloudformation.get_template_summary(TemplateBody=body).get("Parameters", []) or []
+
+
+def parameter_updates(*, declared: list[dict], deployed: dict, image: str) -> list[dict]:
+    names = {item["ParameterKey"] for item in declared}
+    return [
+        {"ParameterKey": key, "ParameterValue": image}
+        if key == "Image"
+        else {"ParameterKey": key, "UsePreviousValue": True}
+        for key in deployed
+        if key in names
+    ]
+
+
+def unsatisfied_parameters(*, declared: list[dict], deployed: dict) -> list[str]:
+    return sorted(
+        item["ParameterKey"]
+        for item in declared
+        if "DefaultValue" not in item and item["ParameterKey"] not in deployed
+    )
+
+
 def wait_for_service(ecs, cluster, name, revision, timeout=1800):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -47,7 +70,6 @@ def main():
     parser.add_argument("--container", required=True)
     parser.add_argument("--image", required=True)
     parser.add_argument("--api-host", required=True)
-    parser.add_argument("--cookie-domain", required=True)
     parser.add_argument("--apply", action="store_true", help="Without this flag all calls are read-only")
     args = parser.parse_args()
     region = "eu-west-2"
@@ -77,18 +99,27 @@ def main():
         outputs,
         container_name=args.container,
         region=region,
-        cookie_domain=args.cookie_domain,
         api_host=args.api_host,
         image=args.image,
     )
     if task.get("tags"):
         registration["tags"] = task["tags"]
+    template = (Path(__file__).resolve().parents[1] / "infrastructure/video/stack.yaml").read_text()
+    declared = declared_parameters(cloudformation, template)
+    unsatisfied = unsatisfied_parameters(declared=declared, deployed=parameters)
+    if unsatisfied:
+        raise RuntimeError(
+            f"The template requires parameters this stack has never been given: {', '.join(unsatisfied)}. "
+            "Update the stack with them before releasing."
+        )
+    updates = parameter_updates(declared=declared, deployed=parameters, image=args.image)
     plan = {
         "stack": args.stack,
         "web_service": args.web_service,
         "image": args.image,
         "previous_web_revision": original_revision,
         "previous_stack_image": parameters["Image"],
+        "stack_parameters_removed": sorted(set(parameters) - {item["ParameterKey"] for item in declared}),
     }
     print(json.dumps(plan))  # noqa: T201 - names and revisions only, never runtime settings
     if not args.apply:
@@ -120,18 +151,11 @@ def main():
     current = ecs.describe_services(cluster=args.cluster, services=[args.web_service])["services"][0]
     if current["taskDefinition"] != original_revision:
         raise RuntimeError("Web changed during migrations; refusing to replace another release")
-    parameter_updates = [
-        {"ParameterKey": key, "ParameterValue": args.image}
-        if key == "Image"
-        else {"ParameterKey": key, "UsePreviousValue": True}
-        for key in parameters
-    ]
-    template = Path(__file__).resolve().parents[1] / "infrastructure/video/stack.yaml"
     try:
         cloudformation.update_stack(
             StackName=args.stack,
-            TemplateBody=template.read_text(),
-            Parameters=parameter_updates,
+            TemplateBody=template,
+            Parameters=updates,
             Capabilities=["CAPABILITY_IAM"],
         )
     except cloudformation.exceptions.ClientError as error:

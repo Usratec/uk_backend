@@ -1,5 +1,7 @@
 from django.conf import settings
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
+
+NO_STORE = "private, no-store"
 
 
 def client_ip(request: HttpRequest) -> str:
@@ -24,3 +26,9 @@ def client_ip(request: HttpRequest) -> str:
         return remote_addr
 
     return forwarded_for[-trusted_proxies]
+
+
+def no_store[R: HttpResponse](response: R) -> R:
+    response["Cache-Control"] = NO_STORE
+    response["Pragma"] = "no-cache"
+    return response
