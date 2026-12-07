@@ -14,11 +14,15 @@ from apps.accounts import cabinet_services
 from apps.accounts.models import AuthMethod, ConfidenceLevel, SecurityToken, TokenPurpose, User
 from apps.billing.models import Order, OrderStatus
 from apps.catalog.models import Package, ProductLine
+from apps.content.models import ContactSubmission
+from apps.core import audit
 from apps.core.models import AuditEvent
 from apps.crm.models import Candidate
 from apps.entitlements.models import Subscription
 from apps.learning.models import (
     Chapter,
+    Ebook,
+    EbookSampleRequest,
     LessonProgress,
     Question,
     QuestionAttempt,
@@ -286,6 +290,193 @@ class TestPersonalData:
         user.refresh_from_db()
         assert user.photo.name in ("", None)
         assert not storage.exists(stored)
+
+
+class TestRecordsKeptElsewhere:
+    def test_a_contact_message_loses_its_sender(self, user):
+        submission = ContactSubmission.objects.create(
+            user=user,
+            name="Sam Student",
+            email=user.email,
+            message="When does my access end?",
+        )
+
+        cabinet_services.delete_account(user)
+
+        submission.refresh_from_db()
+        user.refresh_from_db()
+        assert submission.name == "Deleted"
+        assert submission.email == user.email
+        assert "student@example.com" not in submission.email
+        assert submission.message == "When does my access end?"
+
+    def test_a_message_sent_from_the_same_address_without_signing_in_is_found(self, user):
+        submission = ContactSubmission.objects.create(
+            name="Sam Student",
+            email="student@example.com",
+            message="Asked before signing in.",
+        )
+
+        cabinet_services.delete_account(user)
+
+        submission.refresh_from_db()
+        assert submission.email.endswith("@deleted.invalid")
+
+    def test_an_ebook_sample_request_loses_its_address_and_its_consent(self, user):
+        ebook = Ebook.objects.create(slug="highway-code", title="The Highway Code")
+        request = EbookSampleRequest.objects.create(
+            ebook=ebook,
+            email="student@example.com",
+            study_tips_consent=True,
+            consent_at=timezone.now(),
+        )
+
+        cabinet_services.delete_account(user)
+
+        request.refresh_from_db()
+        assert request.email.endswith("@deleted.invalid")
+        assert request.study_tips_consent is False
+        assert request.consent_at is None
+
+    def test_someone_elses_records_are_left_alone(self, user, google_user):
+        mine = ContactSubmission.objects.create(user=user, name="Sam", email=user.email, message="Mine.")
+        theirs = ContactSubmission.objects.create(
+            user=google_user, name="Georgie", email=google_user.email, message="Theirs."
+        )
+
+        cabinet_services.delete_account(user)
+
+        mine.refresh_from_db()
+        theirs.refresh_from_db()
+        assert mine.name == "Deleted"
+        assert theirs.name == "Georgie"
+        assert theirs.email == "google@example.com"
+
+    def test_an_older_audit_entry_keeps_the_action_but_not_the_person(self, user):
+        staff = User.objects.create_user(email="support@example.com", password=PASSWORD, first_name="Sal")
+        audit.record(
+            actor=staff,
+            action="crm.candidate.updated",
+            target=user,
+            changes={"phone": {"from": "07700 900123", "to": "07700 900999"}},
+            reason="They rang to correct it",
+        )
+
+        cabinet_services.delete_account(user)
+        user.refresh_from_db()
+
+        entry = AuditEvent.objects.get(action="crm.candidate.updated")
+        assert entry.actor_email == "support@example.com"
+        assert entry.action == "crm.candidate.updated"
+        assert entry.reason == "They rang to correct it"
+        assert entry.target_id == str(user.pk)
+        assert entry.target_label == user.email
+        assert "student@example.com" not in entry.target_label
+        assert entry.changes == {"phone": {"from": audit.ERASED, "to": audit.ERASED}}
+
+    def test_an_entry_filed_against_the_crm_proxy_is_found_too(self, user):
+        candidate = Candidate.objects.get(pk=user.pk)
+        audit.record(actor=None, action="crm.candidate.updated", target=candidate, changes={"phone": {"from": "a"}})
+
+        cabinet_services.delete_account(user)
+        user.refresh_from_db()
+
+        entry = AuditEvent.objects.get(action="crm.candidate.updated")
+        assert entry.target_label == user.email
+        assert entry.changes == {"phone": {"from": audit.ERASED, "to": audit.ERASED}}
+
+    def test_an_audit_entry_about_someone_else_is_left_alone(self, user, google_user):
+        audit.record(
+            actor=None,
+            action="crm.candidate.updated",
+            target=google_user,
+            changes={"phone": {"from": "07700 900123", "to": "07700 900999"}},
+        )
+
+        cabinet_services.delete_account(user)
+
+        entry = AuditEvent.objects.get(action="crm.candidate.updated")
+        assert entry.target_label == "google@example.com"
+        assert entry.changes == {"phone": {"from": "07700 900123", "to": "07700 900999"}}
+
+
+class TestLivePayments:
+    def live_order(self, user: User, package: Package) -> Order:
+        return Order.objects.create(
+            user=user,
+            package=package,
+            email=user.email,
+            first_name=user.first_name,
+            status=OrderStatus.PENDING,
+            original_price=package.price,
+            final_price=package.price,
+            stripe_payment_intent_id=f"pi_live_{user.pk}",
+            payment_intent_expires_at=timezone.now() + timedelta(hours=1),
+        )
+
+    def test_an_open_payment_is_marked_for_cancellation(self, user):
+        order = self.live_order(user, make_package())
+
+        cabinet_services.delete_account(user)
+
+        order.refresh_from_db()
+        assert order.payment_intent_cancel_requested_at is not None
+
+    def test_an_open_payment_started_without_signing_in_is_found_by_its_address(self, user):
+        order = self.live_order(user, make_package())
+        Order.objects.filter(pk=order.pk).update(user=None)
+
+        cabinet_services.delete_account(user)
+
+        order.refresh_from_db()
+        assert order.payment_intent_cancel_requested_at is not None
+
+    def test_a_settled_order_is_not_touched(self, user):
+        package = make_package()
+        order = make_paid_order(user, package)
+
+        cabinet_services.delete_account(user)
+
+        order.refresh_from_db()
+        assert order.payment_intent_cancel_requested_at is None
+        assert order.status == OrderStatus.PAID
+
+    def test_someone_elses_open_payment_is_left_alone(self, user, google_user):
+        package = make_package()
+        theirs = self.live_order(google_user, package)
+
+        cabinet_services.delete_account(user)
+
+        theirs.refresh_from_db()
+        assert theirs.payment_intent_cancel_requested_at is None
+
+
+class TestLatePayment:
+    def test_a_payment_that_settles_afterwards_does_not_rebuild_the_account(self, user):
+        from apps.billing import fulfilment
+
+        package = make_package()
+        order = make_paid_order(user, package)
+
+        cabinet_services.delete_account(user)
+        order.refresh_from_db()
+
+        fulfilment.fulfil(order)
+
+        assert not User.objects.filter(email="student@example.com").exists()
+        assert User.objects.filter(deleted_at__isnull=True).count() == 0
+        assert not Subscription.objects.filter(order=order).exists()
+        assert mail.outbox[-1].subject == "Your 1Theory account has been deleted"
+
+    def test_a_live_account_is_still_fulfilled(self, user):
+        from apps.billing import fulfilment
+
+        package = make_package()
+        order = make_paid_order(user, package)
+
+        fulfilment.fulfil(order)
+
+        assert Subscription.objects.filter(order=order, user=user).exists()
 
 
 class TestRetainedRecords:

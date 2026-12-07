@@ -29,6 +29,14 @@ def fulfil(order: Order) -> None:
         logger.error("Refusing to fulfil order %s, which is %s", order.id, order.status)
         return
 
+    if buyer_was_deleted(order):
+        logger.error(
+            "Order %s settled after account %s was deleted; it is unfulfilled and needs refunding by hand",
+            order.id,
+            order.user_id,
+        )
+        return
+
     user = provision_account(order)
     subscription, _ = entitlements.activate(order, user)
     learner_notifications.notify_quietly(
@@ -41,6 +49,11 @@ def fulfil(order: Order) -> None:
     send_order_confirmation(order)
     notifications.notify_access_granted(order, user)
     track_purchase(order)
+
+
+def buyer_was_deleted(order: Order) -> bool:
+    buyer = order.user
+    return buyer is not None and buyer.deleted_at is not None
 
 
 def provision_account(order: Order) -> User:

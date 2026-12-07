@@ -1,11 +1,15 @@
 Hi {{ first_name|default:"there" }},
 
 Your 1Theory account has been deleted at your request. Your name, contact details and study
-progress have been erased, and you have been signed out on every device.
+progress have been erased, along with your sign-in details, and you have been signed out on every
+device.
 
-Records of any purchases are kept without your personal details, because we are required to keep
-them for tax and accounting purposes. If you would like to study with us again, you are welcome to
-sign up with a new account at any time.
+One thing we have to keep: if you bought anything, the receipt stays, and a receipt has to carry
+the name and email address given at the time. We are required to keep records of payments, so those are the only details of yours that remain, and they are not used for anything
+else.
+
+If you would like to study with us again, you are welcome to sign up with a new account at any
+time.
 
 If this was not you, please contact support@1theory.co.uk straight away. This is the last message
 we can send to this address.

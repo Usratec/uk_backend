@@ -254,7 +254,9 @@ def delete_account(user: User, *, reason: str = "") -> User:
             raise AccountAlreadyDeletedError
 
         _erase_personal_records(user)
+        _cancel_live_payments(user, previous_email)
         previous_photo = _anonymise(user)
+        _anonymise_records_kept_elsewhere(user, previous_email)
 
     if previous_photo:
         _delete_stored_photo(user, previous_photo)
@@ -273,6 +275,26 @@ def delete_account(user: User, *, reason: str = "") -> User:
 def _erase_personal_records(user: User) -> None:
     for relation in ERASED_RELATIONS:
         getattr(user, relation).all().delete()
+
+
+def _cancel_live_payments(user: User, previous_email: str) -> int:
+    from apps.billing import intent
+
+    return intent.cancel_live_payments_of(user=user, email=previous_email)
+
+
+def _anonymise_records_kept_elsewhere(user: User, previous_email: str) -> None:
+    from apps.content import services as content_services
+    from apps.learning import services as learning_services
+
+    content_services.anonymise_submissions(
+        user=user,
+        previous_email=previous_email,
+        replacement_name=ANONYMISED_FIRST_NAME,
+        replacement_email=user.email,
+    )
+    learning_services.anonymise_sample_requests(previous_email=previous_email, replacement_email=user.email)
+    audit.anonymise_subject(subject=user, label=user.email)
 
 
 def _anonymise(user: User) -> str:

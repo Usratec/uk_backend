@@ -1908,6 +1908,15 @@ class SampleRequested:
     section: EbookSection
 
 
+def anonymise_sample_requests(*, previous_email: str, replacement_email: str) -> int:
+    return EbookSampleRequest.objects.filter(email__iexact=previous_email).update(
+        email=replacement_email,
+        study_tips_consent=False,
+        consent_at=None,
+        updated_at=timezone.now(),
+    )
+
+
 def record_sample_request(
     *,
     ebook_slug: str,
