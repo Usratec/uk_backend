@@ -15,7 +15,7 @@ from django.utils import timezone
 from apps.accounts.deletion import is_deleted_order_email
 from apps.accounts.models import AuthMethod, User
 from apps.accounts.services import queue_email_verification
-from apps.billing import emails
+from apps.billing import analytics, emails
 from apps.billing.models import Order, OrderStatus
 from apps.crm import notifications
 from apps.entitlements import services as entitlements
@@ -29,7 +29,9 @@ def fulfil(order: Order) -> None:
     activated = _activate_paid_order(order)
     if activated is None:
         return
-    _notify_paid_order(activated[0])
+    order = activated[0]
+    _notify_paid_order(order)
+    track_purchase(order)
 
 
 @transaction.atomic
@@ -161,15 +163,37 @@ def _queue_purchase_verification(order_id) -> None:
 
 def send_order_confirmation(order: Order) -> None:
     """Send the receipt, once per order even if fulfilment runs again."""
-    if order.confirmation_email_sent_at is not None:
+    from apps.billing.tasks import send_confirmation_email
+
+    if not claim_confirmation_email(order):
         return
 
     try:
-        emails.send_order_confirmation(order)
+        send_confirmation_email.delay(order_id=str(order.pk))
     except Exception:
         # A missing receipt is worth far less than the access the customer already has, so this
         # never fails the purchase.
         logger.exception("Could not send the confirmation for order %s", order.id)
-        return
+        release_confirmation_email(order.pk)
 
-    Order.objects.filter(pk=order.pk).update(confirmation_email_sent_at=timezone.now())
+
+def track_purchase(order: Order) -> None:
+    try:
+        analytics.track_purchase(order)
+    except Exception:
+        logger.exception("Could not report order %s to GA4; the purchase itself is unaffected", order.id)
+
+
+def claim_confirmation_email(order: Order) -> bool:
+    claimed = Order.objects.filter(
+        pk=order.pk,
+        confirmation_email_queued_at__isnull=True,
+        confirmation_email_sent_at__isnull=True,
+    ).update(confirmation_email_queued_at=timezone.now())
+    return bool(claimed)
+
+
+def release_confirmation_email(order_id) -> None:
+    Order.objects.filter(pk=order_id, confirmation_email_sent_at__isnull=True).update(
+        confirmation_email_queued_at=None
+    )

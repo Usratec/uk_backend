@@ -5,6 +5,9 @@ import json
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
+
+ACCESS_LOG_FORMAT = '%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(f)s" "%(a)s"'
 
 READ_ONLY_FIELDS = {
     "taskDefinitionArn",
@@ -18,13 +21,10 @@ READ_ONLY_FIELDS = {
 }
 
 
-def configure(task, outputs, *, container_name, region, cookie_domain, api_host, image):
+def configure(task, outputs, *, container_name, region, api_host, image):
     if not re.fullmatch(r"[^\s]+@sha256:[a-f0-9]{64}", image):
         raise ValueError("Use an immutable ECR sha256 image digest")
     domain = outputs["CloudFrontDomain"]
-    parent = cookie_domain.lstrip(".").lower()
-    if not parent or not all(host == parent or host.endswith(f".{parent}") for host in (domain, api_host)):
-        raise ValueError("Cookie domain must cover the media domain and the API host")
     containers = [item for item in task["containerDefinitions"] if item["name"] == container_name]
     if len(containers) != 1:
         raise ValueError("Specify exactly one existing web container")
@@ -36,7 +36,6 @@ def configure(task, outputs, *, container_name, region, cookie_domain, api_host,
             "VIDEO_S3_REGION": region,
             "CLOUDFRONT_DOMAIN": domain,
             "CLOUDFRONT_KEY_PAIR_ID": outputs["CloudFrontKeyPairId"],
-            "CLOUDFRONT_COOKIE_DOMAIN": cookie_domain,
             "VIDEO_ALLOW_UNSIGNED_PLAYBACK": "False",
             "VIDEO_TRANSCODING_ENABLED": "True",
             "VIDEO_TASK_QUEUE": "video",
@@ -46,6 +45,11 @@ def configure(task, outputs, *, container_name, region, cookie_domain, api_host,
     )
     environment.pop("CLOUDFRONT_PRIVATE_KEY", None)
     secrets = {item["name"]: item["valueFrom"] for item in container.get("secrets", [])}
+    if "BACKEND_BASE_URL" not in secrets:
+        held = environment.get("BACKEND_BASE_URL", "")
+        if held and urlsplit(held).hostname != api_host:
+            raise ValueError("BACKEND_BASE_URL must already be this API's own host")
+        environment["BACKEND_BASE_URL"] = held or f"https://{api_host}/"
     # These stack-owned settings must never be shadowed by old ECS secrets entries.
     for name in environment:
         if name.startswith(("VIDEO_", "CLOUDFRONT_")) or name in {"CELERY_TASK_DEFAULT_QUEUE", "RUN_WORKER_IN_WEB"}:
@@ -69,6 +73,8 @@ def configure(task, outputs, *, container_name, region, cookie_domain, api_host,
         "60",
         "--access-logfile",
         "-",
+        "--access-logformat",
+        ACCESS_LOG_FORMAT,
         "--error-logfile",
         "-",
     ]
@@ -81,7 +87,6 @@ def main():
     parser.add_argument("--stack-outputs", type=Path, required=True)
     parser.add_argument("--container", required=True)
     parser.add_argument("--region", default="eu-west-2")
-    parser.add_argument("--cookie-domain", required=True)
     parser.add_argument("--api-host", required=True)
     parser.add_argument("--image", required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -101,7 +106,6 @@ def main():
         outputs,
         container_name=args.container,
         region=args.region,
-        cookie_domain=args.cookie_domain,
         api_host=args.api_host,
         image=args.image,
     )

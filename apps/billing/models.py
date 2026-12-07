@@ -90,6 +90,32 @@ class OrderStatus(models.TextChoices):
     REFUNDED = "refunded", "Refunded"
 
 
+UNSETTLED_STATUSES = (OrderStatus.PENDING, OrderStatus.FAILED)
+
+
+class OrderQuerySet(models.QuerySet):
+    def embedded(self) -> "OrderQuerySet":
+        return self.filter(stripe_session_id="", payment_intent_expires_at__isnull=False)
+
+    def holding_a_live_payment(self) -> "OrderQuerySet":
+        return self.embedded().filter(status__in=UNSETTLED_STATUSES, payment_intent_cancelled_at__isnull=True)
+
+    def payment_cancellable(self) -> "OrderQuerySet":
+        return self.holding_a_live_payment().filter(payment_intent_cancel_requested_at__isnull=False)
+
+    def payment_expired(self, at=None) -> "OrderQuerySet":
+        return self.holding_a_live_payment().filter(
+            payment_intent_cancel_requested_at__isnull=True,
+            payment_intent_expires_at__isnull=False,
+            payment_intent_expires_at__lt=at or timezone.now(),
+        )
+
+    def safe_to_delete(self) -> "OrderQuerySet":
+        return self.filter(status__in=UNSETTLED_STATUSES, subscription__isnull=True).filter(
+            models.Q(stripe_payment_intent_id="") | models.Q(payment_intent_cancelled_at__isnull=False)
+        )
+
+
 class Order(TimestampedModel):
     """One purchase attempt.
 
@@ -128,6 +154,14 @@ class Order(TimestampedModel):
     immediate_access_wording = models.TextField(blank=True)
     terms_version = models.CharField(max_length=128, blank=True)
     privacy_policy_version = models.CharField(max_length=128, blank=True)
+    # The exact texts accepted. Blank where no document was published yet and the version string
+    # came from the purchase consent version instead.
+    terms_document = models.ForeignKey(
+        "legal.LegalDocument", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    privacy_document = models.ForeignKey(
+        "legal.LegalDocument", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
 
     stripe_session_id = models.CharField(max_length=255, blank=True)
     stripe_payment_intent_id = models.CharField(max_length=255, blank=True)
@@ -143,20 +177,113 @@ class Order(TimestampedModel):
     paid_at = models.DateTimeField(null=True, blank=True)
     refunded_at = models.DateTimeField(null=True, blank=True)
 
+    payment_intent_expires_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the embedded payment stops being offered and is swept up.",
+    )
+    payment_intent_cancel_requested_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Set when this payment should be cancelled at Stripe. The sweeper keeps trying until it is.",
+    )
+    payment_intent_cancelled_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Set only once Stripe confirms the payment can no longer be completed.",
+    )
+    ga_client_id = models.CharField(
+        max_length=64,
+        blank=True,
+        help_text="The GA4 client id the browser sent when payment started. Blank if it sent none.",
+    )
+    ga_session_id = models.CharField(
+        max_length=32,
+        blank=True,
+        help_text="The GA4 session id the browser sent when payment started. Blank if it sent none.",
+    )
+    analytics_consent = models.BooleanField(
+        null=True,
+        blank=True,
+        help_text="Cookiebot Statistics consent at the moment of payment. Only true allows GA4 tracking.",
+    )
+    ga4_purchase_queued_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the GA4 purchase event was claimed for delivery. Not proof that it was sent.",
+    )
+    ga4_purchase_attempted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the purchase event was last put on the wire. Cleared only if GA4 certainly missed it.",
+    )
+    ga4_purchase_sent_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When GA4 accepted the purchase event. Set only after a successful delivery.",
+    )
+
+    failure_code = models.CharField(max_length=100, blank=True, help_text="Stripe's decline or error code.")
+    failure_message = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="The message shown to the learner when a payment is refused.",
+    )
     # Set when this purchase created the account, so a retry still knows a welcome email is owed
     # even though the account exists by then.
     welcome_email_required = models.BooleanField(default=False)
     welcome_email_sent_at = models.DateTimeField(null=True, blank=True)
     verification_email_queued_at = models.DateTimeField(null=True, blank=True)
-    confirmation_email_sent_at = models.DateTimeField(null=True, blank=True)
+    confirmation_email_queued_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the receipt was handed to a worker. Not proof that it was sent.",
+    )
+    confirmation_email_sent_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the mail provider accepted the receipt. Acceptance is not proof of delivery.",
+    )
     manager_notified_at = models.DateTimeField(null=True, blank=True)
+
+    objects = OrderQuerySet.as_manager()
 
     class Meta:
         ordering = ["-created_at"]
-        indexes = [models.Index(fields=["email"])]
+        indexes = [
+            models.Index(fields=["email"]),
+            models.Index(fields=["stripe_payment_intent_id"]),
+            models.Index(
+                fields=["payment_intent_expires_at"],
+                condition=models.Q(payment_intent_cancelled_at__isnull=True),
+                name="order_live_payment_expiry_idx",
+            ),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                "stripe_payment_intent_id",
+                condition=~models.Q(stripe_payment_intent_id=""),
+                name="order_unique_stripe_payment_intent",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{self.email} | {self.package.name} | {self.get_status_display()}"
+
+
+class PurchaseConsentVersion(TimestampedModel):
+    consent_version = models.CharField(max_length=32, unique=True, help_text="The version sent by checkout.")
+    terms_wording = models.TextField()
+    immediate_access_wording = models.TextField()
+    terms_version = models.CharField(max_length=128)
+    privacy_policy_version = models.CharField(max_length=128)
+    is_active = models.BooleanField(default=True, help_text="Allow checkout to submit this version.")
+
+    class Meta:
+        ordering = ["consent_version"]
+
+    def __str__(self) -> str:
+        return self.consent_version
 
 
 class StripeEvent(models.Model):

@@ -371,8 +371,20 @@ class HazardClipSerializer(serializers.Serializer):
         allow_null=True,
         help_text="A short-lived signed URL for the still, or null when the clip has none.",
     )
-    hazards = serializers.IntegerField(help_text="How many hazards are in the clip, but not when.")
-    topScore = serializers.IntegerField(help_text="The most this clip can score: five per hazard.")  # noqa: N815
+    hazards = serializers.IntegerField(
+        required=False,
+        help_text=(
+            "How many hazards are in the clip, but not when. Omitted until you have attempted "
+            "the clip at least once, so the count cannot be read before a try (UK-227)."
+        ),
+    )
+    topScore = serializers.IntegerField(  # noqa: N815
+        required=False,
+        help_text=(
+            "The most this clip can score: five per hazard. Omitted until you have attempted "
+            "the clip at least once, for the same reason as `hazards`."
+        ),
+    )
     maxClicks = serializers.IntegerField(  # noqa: N815
         help_text="Clicking more often than this scores nothing, as in the real test."
     )
@@ -526,6 +538,63 @@ class EbookListResponseSerializer(serializers.Serializer):
     ebooks = EbookOnTheShelfSerializer(
         many=True, help_text="The books managed in the Ebooks section of the back office."
     )
+
+
+class PublicEbookSectionSerializer(serializers.Serializer):
+    slug = serializers.SlugField()
+    number = serializers.IntegerField(help_text="Its position in the book, counted from 1.")
+    title = serializers.CharField()
+    summary = serializers.CharField(allow_blank=True)
+    isFreeSample = serializers.BooleanField(  # noqa: N815
+        help_text="Whether this is the one chapter anybody may read. One per book at most."
+    )
+    samplePdfUrl = serializers.URLField(  # noqa: N815
+        allow_null=True,
+        help_text=(
+            "Where to download this chapter's own PDF, without signing in. Null for every other "
+            "chapter, and for a free chapter whose sample PDF has not been uploaded yet."
+        ),
+    )
+
+
+class PublicEbookSerializer(serializers.Serializer):
+    slug = serializers.SlugField()
+    title = serializers.CharField()
+    description = serializers.CharField(allow_blank=True)
+    sections = PublicEbookSectionSerializer(many=True, help_text="Its chapter outline, in reading order.")
+
+
+class PublicEbookListResponseSerializer(serializers.Serializer):
+    ebooks = PublicEbookSerializer(many=True, help_text="Every published e-book, outline only.")
+
+
+class EbookSampleRequestSerializer(serializers.Serializer):
+    ALIASES = {"study_tips_consent": "studyTipsConsent", "ebook_slug": "ebookSlug"}
+
+    email = serializers.EmailField(max_length=254)
+    ebookSlug = serializers.SlugField(help_text="Which book's free chapter to send.")  # noqa: N815
+    studyTipsConsent = serializers.BooleanField(  # noqa: N815
+        required=False,
+        default=False,
+        help_text=(
+            "Only true if the visitor ticked the box. Leaving it out is not consent, and consent "
+            "is not needed to download the chapter."
+        ),
+    )
+
+    def to_internal_value(self, data):
+        if hasattr(data, "items"):
+            renamed = data.dict() if hasattr(data, "dict") else dict(data)
+            for alias, key in self.ALIASES.items():
+                if alias in renamed and key not in renamed:
+                    renamed[key] = renamed.pop(alias)
+            data = renamed
+        return super().to_internal_value(data)
+
+
+class EbookSampleRequestResponseSerializer(serializers.Serializer):
+    message = serializers.CharField()
+    samplePdfUrl = serializers.URLField(help_text="The same public link that was emailed.")  # noqa: N815
 
 
 class EbookSectionSerializer(EbookSectionSummarySerializer):
@@ -725,6 +794,10 @@ class ExamSummarySerializer(serializers.Serializer):
 
 class ExamListResponseSerializer(serializers.Serializer):
     exams = ExamSummarySerializer(many=True)
+    sittingsRemaining = serializers.IntegerField(  # noqa: N815
+        allow_null=True,
+        help_text="How many more exams can be sat. Null when nothing limits them, as with a course plan.",
+    )
 
 
 class ExamDetailResponseSerializer(serializers.Serializer):

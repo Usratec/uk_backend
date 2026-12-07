@@ -220,14 +220,15 @@ def read_online(make_ebook, make_section, publisher):
 def published_tree(chapter, subchapter, content, publisher):
     """A whole branch live, from the chapter down, which is the usual starting point.
 
-    Published the way staff do it — top down, through the service — so every test that starts
-    from a live branch is also exercising that the order works.
+    Published the way staff do it — the chapter, then the block, then the lesson that now has
+    something to show — so every test that starts from a live branch is also exercising that the
+    order works.
     """
     from apps.learning import services
 
     services.publish(actor=publisher, instance=chapter)
-    services.publish(actor=publisher, instance=subchapter)
     services.publish(actor=publisher, instance=content)
+    services.publish(actor=publisher, instance=subchapter)
 
     for item in (chapter, subchapter, content):
         item.refresh_from_db()
@@ -283,11 +284,13 @@ class FakeBucket:
 
     def __init__(self):
         self.objects: dict[str, tuple[int, str]] = {}
+        self.contents: dict[str, bytes] = {}
         self.multipart: dict[str, dict] = {}
         self.signed_puts: list[dict] = []
         self.signed_parts: list[dict] = []
         self.deleted: list[str] = []
         self.uploaded: list[str] = []
+        self.cache_control: dict[str, str] = {}
         self.aborted: list[str] = []
         self._next_upload = 0
 
@@ -296,6 +299,10 @@ class FakeBucket:
 
     def put(self, key: str, *, size: int = 2048, content_type: str = "video/mp4") -> None:
         self.objects[key] = (size, content_type)
+
+    def put_text(self, key: str, text: str, *, content_type: str = "application/vnd.apple.mpegurl") -> None:
+        self.contents[key] = text.encode()
+        self.objects[key] = (len(self.contents[key]), content_type)
 
     def presigned_put_url(self, *, key: str, content_type: str, expires_in: int) -> str:
         self.signed_puts.append({"key": key, "content_type": content_type, "expires_in": expires_in})
@@ -341,6 +348,14 @@ class FakeBucket:
         size, content_type = held
         return s3_client.StoredObject(key=key, size_bytes=size, content_type=content_type, etag=f"etag-of-{key}")
 
+    def read_object(self, *, key: str, maximum_bytes: int) -> bytes | None:
+        if key not in self.objects:
+            return None
+        content = self.contents.get(key, b"")
+        if len(content) > maximum_bytes:
+            raise s3_client.ObjectStorageError("The stored playlist is larger than a playlist may be.")
+        return content
+
     def download_to(self, *, key: str, destination: str) -> None:
         if key not in self.objects:
             raise s3_client.ObjectStorageError("Nothing is stored under that key.")
@@ -348,7 +363,9 @@ class FakeBucket:
 
     def upload_file(self, *, key: str, path: str, content_type: str, cache_control: str = "") -> None:
         self.uploaded.append(key)
-        self.objects[key] = (Path(path).stat().st_size, content_type)
+        self.cache_control[key] = cache_control
+        self.contents[key] = Path(path).read_bytes()
+        self.objects[key] = (len(self.contents[key]), content_type)
 
     def delete_prefix(self, *, prefix: str) -> int:
         if not prefix or not prefix.strip("/"):
@@ -356,11 +373,13 @@ class FakeBucket:
         doomed = [key for key in self.objects if key.startswith(prefix)]
         for key in doomed:
             del self.objects[key]
+            self.contents.pop(key, None)
             self.deleted.append(key)
         return len(doomed)
 
     def delete_object(self, *, key: str) -> None:
         self.objects.pop(key, None)
+        self.contents.pop(key, None)
         self.deleted.append(key)
 
     def keys_under(self, prefix: str) -> list[str]:
@@ -376,6 +395,7 @@ BUCKET_METHODS = (
     "complete_multipart_upload",
     "abort_multipart_upload",
     "head_object",
+    "read_object",
     "download_to",
     "upload_file",
     "delete_prefix",
@@ -402,6 +422,15 @@ def bucket(monkeypatch, settings):
 def signing_key_pem() -> str:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     return key.private_bytes(Encoding.PEM, PrivateFormat.TraditionalOpenSSL, NoEncryption()).decode()
+
+
+@pytest.fixture(autouse=True)
+def clear_cache():
+    from django.core.cache import cache
+
+    cache.clear()
+    yield
+    cache.clear()
 
 
 @pytest.fixture

@@ -6,7 +6,7 @@ Standard Django CRUD is not re-tested here; only behaviour this project added.
 import pytest
 from django.urls import reverse
 
-from apps.core.models import PublishStatus
+from apps.core.models import AuditEvent, PublishStatus
 from apps.learning.models import LearningContent, Subchapter
 
 from .conftest import CONTENT
@@ -57,6 +57,36 @@ class TestHierarchy:
         assert "body_html" not in inline_page
         assert "ckeditor" in own_page.lower()
 
+    def test_the_inline_links_out_to_the_full_add_page(self, editor_client, subchapter, content):
+        page = editor_client.get(change_url(subchapter)).content.decode()
+        add_url = reverse("admin:learning_learningcontent_add")
+
+        assert f'href="{add_url}?subchapter={subchapter.pk}"' in page
+        assert "Add learning content" in page
+
+    def test_the_inline_no_longer_offers_a_half_blank_row(self, editor_client, subchapter, content):
+        page = editor_client.get(change_url(subchapter)).content.decode()
+
+        assert "empty-form" not in page
+
+    def test_a_chapter_still_adds_its_lessons_in_the_inline(self, editor_client, chapter, subchapter):
+        page = editor_client.get(change_url(chapter)).content.decode()
+
+        assert "empty-form" in page
+
+    def test_a_lesson_being_created_says_why_it_cannot_take_content_yet(self, editor_client):
+        page = editor_client.get(reverse("admin:learning_subchapter_add")).content.decode()
+
+        assert "Save this lesson first" in page
+        assert "Add learning content" not in page
+
+    def test_the_add_page_arrives_with_the_lesson_already_chosen(self, editor_client, subchapter):
+        add_url = reverse("admin:learning_learningcontent_add")
+
+        response = editor_client.get(f"{add_url}?subchapter={subchapter.pk}")
+
+        assert response.context["adminform"].form.initial["subchapter"] == str(subchapter.pk)
+
     def test_the_content_list_shows_where_each_item_sits(self, editor_client, content):
         page = editor_client.get(CONTENT_LIST).content.decode()
 
@@ -104,14 +134,31 @@ class TestPublishAction:
         content.refresh_from_db()
         assert content.status == PublishStatus.DRAFT
 
-    def test_material_that_is_not_ready_reports_why(self, publisher_client, content):
-        response = self.publish(publisher_client, content)
+    def test_material_that_is_not_ready_reports_why(self, publisher_client, subchapter):
+        empty = LearningContent.objects.create(
+            subchapter=subchapter, slug="empty", title="Empty", body_html="", order=2
+        )
 
-        assert "not published" in response.content.decode()
-        content.refresh_from_db()
-        assert content.status == PublishStatus.DRAFT
+        response = self.publish(publisher_client, empty)
+
+        assert "no content" in response.content.decode()
+        empty.refresh_from_db()
+        assert empty.status == PublishStatus.DRAFT
 
     def test_an_empty_lesson_is_refused_and_stays_a_draft(self, publisher_client, chapter, subchapter):
+        chapter.status = PublishStatus.PUBLISHED
+        chapter.save(update_fields=["status"])
+
+        response = self.publish(publisher_client, subchapter)
+
+        assert "nothing in this lesson" in response.content.decode()
+        assert "Published 1 item(s)." not in response.content.decode()
+        subchapter.refresh_from_db()
+        assert subchapter.status == PublishStatus.DRAFT
+
+    def test_a_lesson_whose_blocks_are_all_drafts_is_refused_and_stays_a_draft(
+        self, publisher_client, chapter, subchapter, content
+    ):
         chapter.status = PublishStatus.PUBLISHED
         chapter.save(update_fields=["status"])
 
@@ -128,6 +175,8 @@ class TestPublishAction:
         """Bulk publishing is item by item: the sound one goes live, the empty one is reported."""
         chapter.status = PublishStatus.PUBLISHED
         chapter.save(update_fields=["status"])
+        content.status = PublishStatus.PUBLISHED
+        content.save(update_fields=["status"])
         empty = Subchapter.objects.create(chapter=chapter, slug="nothing-here", title="Nothing here", order=2)
 
         response = self.publish_all(publisher_client, [subchapter, empty])
@@ -146,13 +195,52 @@ class TestPublishAction:
 
         assert "nothing in this lesson" in page
 
-    def test_unpublishing_takes_it_off_the_site(self, publisher_client, published_tree):
+    def test_unpublishing_takes_it_off_the_site(self, publisher_client, published_tree, subchapter):
         _, _, content = published_tree
+        LearningContent.objects.create(
+            subchapter=subchapter,
+            slug="more",
+            title="More",
+            body_html="<p>More.</p>",
+            order=2,
+            status=PublishStatus.PUBLISHED,
+        )
 
         self.publish(publisher_client, content, "unpublish_selected")
 
         content.refresh_from_db()
         assert content.status == PublishStatus.DRAFT
+
+    def test_unpublishing_the_last_block_of_a_published_lesson_reports_why(self, publisher_client, published_tree):
+        _, _, content = published_tree
+
+        response = self.publish(publisher_client, content, "unpublish_selected")
+
+        page = response.content.decode()
+        assert "last block" in page
+        assert "You may not unpublish" not in page
+        content.refresh_from_db()
+        assert content.status == PublishStatus.PUBLISHED
+
+    def test_unpublishing_a_mixed_selection_only_audits_the_published_one(self, publisher_client, published_tree):
+        chapter, subchapter, _ = published_tree
+        drafted = Subchapter.objects.create(chapter=chapter, slug="nothing-here", title="Nothing here", order=2)
+
+        response = self.publish_all(publisher_client, [subchapter, drafted], "unpublish_selected")
+
+        subchapter.refresh_from_db()
+        drafted.refresh_from_db()
+        assert subchapter.status == PublishStatus.DRAFT
+        assert drafted.status == PublishStatus.DRAFT
+        events = AuditEvent.objects.filter(action="learning.subchapter.unpublished")
+        assert [event.target_id for event in events] == [str(subchapter.pk)]
+        assert "1 item(s) were already a draft." in response.content.decode()
+
+    def test_unpublishing_something_already_a_draft_says_so(self, publisher_client, subchapter):
+        response = self.publish(publisher_client, subchapter, "unpublish_selected")
+
+        assert "1 item(s) were already a draft." in response.content.decode()
+        assert not AuditEvent.objects.filter(action="learning.subchapter.unpublished").exists()
 
 
 class TestRichTextEditor:

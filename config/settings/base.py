@@ -85,6 +85,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "django.contrib.sitemaps",
     # Third party
     "corsheaders",
     "constance",
@@ -106,7 +107,9 @@ INSTALLED_APPS = [
     "apps.crm",
     "apps.learning",
     "apps.content",
+    "apps.legal",
     "apps.landing",
+    "apps.blog",
     "apps.analytics",
     "apps.notifications",
 ]
@@ -183,8 +186,12 @@ REST_FRAMEWORK = {
         "email_resend": "5/hour",
         "profile_photo": "20/hour",
         "checkout": "30/hour",
+        "payment_intent": "60/hour",
         "promo_code": "60/hour",
         "order_status": "60/hour",
+        "ebook_sample_request": "10/hour",
+        "contact_anon": "5/hour",
+        "contact_user": "10/hour",
     },
 }
 
@@ -236,6 +243,8 @@ DEFAULT_FROM_EMAIL = env.str("DEFAULT_FROM_EMAIL", default="1Theory <info@1theor
 # one, so the wait is bounded wherever it happens.
 EMAIL_TIMEOUT = env.int("EMAIL_TIMEOUT", default=10)
 
+SUPPORT_EMAIL = env.str("SUPPORT_EMAIL", default="support@1theory.co.uk")
+
 # --- Background work -----------------------------------------------------------------------------
 # Local Redis uses a separate database for Celery. Deployed environments can use a dedicated broker.
 CELERY_BROKER_URL = env.str("CELERY_BROKER_URL", default="redis://localhost:6379/1")
@@ -278,6 +287,14 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.billing.tasks.fulfil_unfulfilled_orders",
         "schedule": crontab(minute="*/10"),
     },
+    "send-pending-confirmation-emails": {
+        "task": "apps.billing.tasks.send_pending_confirmation_emails",
+        "schedule": crontab(minute="35"),
+    },
+    "send-pending-ga4-purchases": {
+        "task": "apps.billing.tasks.send_pending_ga4_purchases",
+        "schedule": crontab(minute="50"),
+    },
     "notify-pending-access-grants": {
         "task": "apps.crm.tasks.notify_pending_access_grants",
         "schedule": crontab(minute="15"),
@@ -292,17 +309,23 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.billing.tasks.delete_unfinished_orders",
         "schedule": crontab(hour="1", minute="0"),
     },
+    "sweep-embedded-payments": {
+        "task": "apps.billing.tasks.sweep_embedded_payments",
+        "schedule": crontab(minute="*/5"),
+    },
+    "publish-scheduled-blog-posts": {
+        "task": "apps.blog.tasks.publish_scheduled_posts",
+        "schedule": crontab(minute="*/5"),
+    },
+    "deliver-pending-contact-messages": {
+        "task": "apps.content.tasks.deliver_pending_contact_messages",
+        "schedule": crontab(minute="*/5"),
+    },
     "sweep-abandoned-video-uploads": {
         "task": "apps.learning.tasks.sweep_abandoned_uploads",
         "schedule": crontab(minute="*/15"),
     },
 }
-
-# --- Learning ------------------------------------------------------------------------------------
-# Where the cabinet sends a student with active access. Today that is the external platform the
-# product still uses; it becomes an internal URL when learning moves in-house.
-
-LEARNING_URL = env.str("LEARNING_URL", default="https://1theory.co.uk/")
 
 # --- Payments ------------------------------------------------------------------------------------
 # The webhook secret is what proves a webhook came from Stripe; without it no payment is accepted.
@@ -312,6 +335,9 @@ STRIPE_WEBHOOK_SECRET = env.str("STRIPE_WEBHOOK_SECRET", default="")
 
 # Versioned legal wording supplied by the business. An empty registry disables new purchases.
 PURCHASE_CONSENT_VERSIONS = env.json("PURCHASE_CONSENT_VERSIONS", default={})
+
+GA4_MEASUREMENT_ID = env.str("GA4_MEASUREMENT_ID", default="")
+GA4_API_SECRET = env.str("GA4_API_SECRET", default="")
 
 # --- Browser Web Push ----------------------------------------------------------------------------
 # Empty keys disable push until each deployment has its own stable VAPID pair.
@@ -463,13 +489,15 @@ FFPROBE_PATH = env.str("FFPROBE_PATH", default="ffprobe")
 VIDEO_FFMPEG_PRESET = env.str("VIDEO_FFMPEG_PRESET", default="veryfast")
 
 VIDEO_FFMPEG_THREADS = env.int("VIDEO_FFMPEG_THREADS", default=0)
-VIDEO_HLS_SEGMENT_SECONDS = env.int("VIDEO_HLS_SEGMENT_SECONDS", default=6)
+VIDEO_HLS_SEGMENT_SECONDS = env.int("VIDEO_HLS_SEGMENT_SECONDS", default=4)
 VIDEO_PROBE_TIMEOUT_SECONDS = env.int("VIDEO_PROBE_TIMEOUT_SECONDS", default=120)
 VIDEO_TRANSCODE_TIMEOUT_SECONDS = env.int("VIDEO_TRANSCODE_TIMEOUT_SECONDS", default=3 * 60 * 60)
 VIDEO_PROCESSING_MAX_ATTEMPTS = env.int("VIDEO_PROCESSING_MAX_ATTEMPTS", default=3)
 
 VIDEO_MIN_FRAME_RATE = env.float("VIDEO_MIN_FRAME_RATE", default=10.0)
 VIDEO_MAX_FRAME_RATE = env.float("VIDEO_MAX_FRAME_RATE", default=60.0)
+
+VIDEO_HLS_ENCRYPTION_ENABLED = env.bool("VIDEO_HLS_ENCRYPTION_ENABLED", default=True)
 
 VIDEO_WORKSPACE_DIR = env.str("VIDEO_WORKSPACE_DIR", default="")
 VIDEO_WORKSPACE_HEADROOM_FACTOR = env.float("VIDEO_WORKSPACE_HEADROOM_FACTOR", default=3.5)
@@ -504,7 +532,6 @@ CLOUDFRONT_DOMAIN = env.str("CLOUDFRONT_DOMAIN", default="")
 CLOUDFRONT_KEY_PAIR_ID = env.str("CLOUDFRONT_KEY_PAIR_ID", default="")
 CLOUDFRONT_PRIVATE_KEY = env.str("CLOUDFRONT_PRIVATE_KEY", default="")
 
-CLOUDFRONT_COOKIE_DOMAIN = env.str("CLOUDFRONT_COOKIE_DOMAIN", default="")
 CLOUDFRONT_SIGNED_TTL_SECONDS = env.int("CLOUDFRONT_SIGNED_TTL_SECONDS", default=4 * 60 * 60)
 
 VIDEO_ALLOW_UNSIGNED_PLAYBACK = env.bool("VIDEO_ALLOW_UNSIGNED_PLAYBACK", default=False)
@@ -521,12 +548,18 @@ BACKEND_BASE_URL = with_trailing_slash(env.str("BACKEND_BASE_URL", default="http
 
 # --- Security ------------------------------------------------------------------------------------
 
-CORS_ALLOWED_ORIGINS: list[str] = env.list("CORS_ALLOWED_ORIGINS", default=[])
+MOBILE_APP_ORIGINS = ["capacitor://localhost", "https://localhost"]
+
+CORS_ALLOWED_ORIGINS: list[str] = [*env.list("CORS_ALLOWED_ORIGINS", default=[]), *MOBILE_APP_ORIGINS]
 CORS_URLS_REGEX = r"^/api/.*$"
-# The playback endpoint answers with the CloudFront cookies that let the player fetch the
-# manifests and segments, and a browser discards a cross-origin Set-Cookie unless the response
-# says credentials are allowed. Safe here because the origins are an explicit list and never `*`,
-# and because the admin session cookie is SameSite=Lax, so it is still not sent cross-site.
+CORS_ALLOW_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
+CORS_ALLOW_HEADERS = ["authorization", "content-type"]
+CORS_EXPOSE_HEADERS = ["Retry-After"]
+# Video playback no longer needs this: it is authorized by the URLs themselves, and the endpoint
+# sets no cookie at all. Left on only because a browser rejects the whole response when a request
+# asks for credentials and the answer does not allow them, and the storefront has not been
+# confirmed to have stopped asking. Safe meanwhile because the origins are an explicit list and
+# never `*`, and the admin session cookie is SameSite=Lax, so it is still not sent cross-site.
 # The bucket needs its own CORS rule exposing ETag, because the part uploads do not come here.
 CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS: list[str] = env.list("CSRF_TRUSTED_ORIGINS", default=[])
@@ -574,6 +607,39 @@ CKEDITOR_5_CONFIGS = {
         "removePlugins": ["ImageToolbar", "ImageResize"],
         "language": "en-gb",
     },
+    "blog": {
+        "toolbar": [
+            "heading",
+            "|",
+            "bold",
+            "italic",
+            "link",
+            "bulletedList",
+            "numberedList",
+            "|",
+            "blockQuote",
+            "insertTable",
+            "insertImage",
+            "|",
+            "sourceEditing",
+            "|",
+            "undo",
+            "redo",
+        ],
+        "heading": {
+            "options": [
+                {"model": "paragraph", "title": "Paragraph", "class": "ck-heading_paragraph"},
+                {"model": "heading2", "view": "h2", "title": "Heading 2", "class": "ck-heading_heading2"},
+                {"model": "heading3", "view": "h3", "title": "Heading 3", "class": "ck-heading_heading3"},
+                {"model": "heading4", "view": "h4", "title": "Heading 4", "class": "ck-heading_heading4"},
+                {"model": "heading5", "view": "h5", "title": "Heading 5", "class": "ck-heading_heading5"},
+                {"model": "heading6", "view": "h6", "title": "Heading 6", "class": "ck-heading_heading6"},
+            ]
+        },
+        "table": {"contentToolbar": ["tableColumn", "tableRow", "mergeTableCells"]},
+        "removePlugins": ["ImageToolbar", "ImageResize"],
+        "language": "en-gb",
+    },
 }
 
 # --- Back office ---------------------------------------------------------------------------------
@@ -605,10 +671,12 @@ JAZZMIN_SETTINGS = {
         "catalog",
         "content",
         "landing",
+        "blog",
         "billing",
         "entitlements",
         "accounts",
         "auth",
+        "constance",
     ],
     "icons": {
         "analytics": "fas fa-chart-column",
@@ -639,6 +707,7 @@ JAZZMIN_SETTINGS = {
         "learning.HazardClip": "fas fa-video",
         "learning.Ebook": "fas fa-book",
         "learning.EbookSection": "fas fa-file-lines",
+        "learning.EbookSampleRequest": "fas fa-envelope-open-text",
         # What students have done, as opposed to what staff have written.
         "learning.HazardAttempt": "fas fa-triangle-exclamation",
         "learning.QuestionAttempt": "fas fa-pen-to-square",
@@ -651,10 +720,18 @@ JAZZMIN_SETTINGS = {
         "content": "fas fa-pen-nib",
         "content.FAQ": "fas fa-circle-question",
         "content.Testimonial": "fas fa-quote-right",
+        "content.ContactSubmission": "fas fa-envelope-open-text",
+        "blog": "fas fa-newspaper",
+        "blog.BlogPost": "fas fa-file-lines",
+        "blog.BlogCategory": "fas fa-folder-open",
+        "blog.BlogImage": "fas fa-image",
+        "blog.BlogPostRedirect": "fas fa-arrow-right-arrow-left",
         "landing": "fas fa-bullhorn",
         "landing.LandingText": "fas fa-font",
         "landing.LandingMedia": "fas fa-images",
         "core.AuditEvent": "fas fa-clipboard-list",
+        "constance": "fas fa-sliders",
+        "constance.Config": "fas fa-sliders",
         "auth": "fas fa-users-cog",
         "auth.Group": "fas fa-users-cog",
     },
@@ -696,6 +773,12 @@ CONSTANCE_CONFIG = {
         "Account lifetime as a multiple of the package duration (1.5 = account stays open 50% longer "
         "than learning access). Applies to purchases made after the change.",
         float,
+    ),
+    "SUPPORT_EMAIL": (
+        SUPPORT_EMAIL,
+        "Where contact form messages are delivered. Leave empty to fall back to the SUPPORT_EMAIL "
+        "environment variable. Applies to messages sent after the change; one address only.",
+        str,
     ),
 }
 

@@ -23,6 +23,7 @@ The backend is implemented as a Django monolith containing:
 - Package entitlements and permissions
 - Online Learning Platform
 - Learning Admin
+- Blog and SEO content
 - Background processing
 - Media/storage integrations
 
@@ -52,18 +53,70 @@ container start, so scaling out can't run them concurrently.
 | Health | `GET /api/healthcheck/` |
 | Authentication | `POST /api/auth/register/`, `login/`, `logout/`, `token/refresh/`, `password/reset/`, `password/reset/confirm/`; `GET /api/auth/email/verify/`, `POST /api/auth/email/verify/resend/` |
 | Google sign-in | `POST /api/auth/google/`, `POST /api/auth/google/link/` |
-| Catalogue | `GET /api/packages/`, `GET /api/packages/<slug>/` |
-| Site content | `GET /api/content/faqs/`, `GET /api/content/testimonials/` |
+| Catalogue | `GET /api/packages/?product_line=course\|mock_tests`, `GET /api/packages/<slug>/` |
+| Site content | `GET /api/content/faqs/`, `GET /api/content/testimonials/`, `POST /api/content/contact/` |
+| Legal documents | `GET /api/legal/`, `GET /api/legal/<terms\|privacy\|cookies>/` |
 | Landing page | `GET /api/landing/`, `GET /api/landing/text/`, `GET /api/landing/media/` |
-| Payments | `POST /api/payments/checkout/`, `POST /api/payments/promo-codes/validate/`, `GET /api/payments/orders/<uuid>/`, `POST /api/payments/webhook/stripe/` |
-| Cabinet | `GET/PATCH /api/cabinet/profile/`, `POST/DELETE /api/cabinet/profile/photo/`, `POST /api/cabinet/email/change/`, `GET /api/cabinet/email/change/confirm/`, `POST /api/cabinet/password/change/`, `GET /api/cabinet/subscription/`, `GET /api/cabinet/learning-url/`, `GET /api/cabinet/orders/` |
+| Blog | `GET /api/blog/`, `GET /api/blog/<slug>/`, `GET /api/blog/<slug>/cover-image/`, `GET /api/blog/<slug>/social-image/`, `GET /api/blog/images/<uuid>/` |
+| Sitemap | `GET /api/sitemap.xml` |
+| Payments | `POST /api/payments/intent/`, `POST /api/payments/checkout/`, `POST /api/payments/promo-codes/validate/`, `GET /api/payments/orders/<uuid>/`, `POST /api/payments/webhook/stripe/` |
+| Cabinet | `GET/PATCH /api/cabinet/profile/`, `POST/DELETE /api/cabinet/profile/photo/`, `POST /api/cabinet/email/change/`, `GET /api/cabinet/email/change/confirm/`, `POST /api/cabinet/password/change/`, `GET /api/cabinet/subscription/`, `GET /api/cabinet/orders/` |
 | Notifications | `GET /api/notifications/`, `POST /api/notifications/read-all/`, `POST /api/notifications/<id>/read/` |
 | Learning | `GET /api/learn/topics/`, `GET /api/learn/lessons/<slug>/`, `POST /api/learn/videos/<slug>/progress/`, `GET /api/learn/offline/practice/`, `POST /api/learn/answers/batch/` (and the rest of `/api/learn/`) |
+| Public e-books | `GET /api/learn/ebook/public/`, `GET /api/learn/ebook/public/samples/<slug>/`, `POST /api/learn/ebook/public/sample-request/` |
 | Documentation | `/api/swagger/`, `/api/redoc/`, `/api/schema/` |
 | Admin | `/api/admin/` |
 
-The catalogue and site-content reads are public and unpaginated: the pages that show them show
-them all at once, and unpublished items are never returned. Everything else needs a token.
+The catalogue, site-content and public e-book reads are public and unpaginated: the pages that show
+them show them all at once, and unpublished items are never returned. Everything else needs a
+token.
+
+The blog is the one public list that *is* paginated, because it grows without limit: `GET /api/blog/`
+returns ten posts a page (`?page=`, `?page_size=` up to 50) and filters on `?category=<slug>` and
+`?featured=true|false`. `GET /api/blog/<slug>/` adds the post's rich text. Both return only posts
+that are published *and* whose publish date has passed, so a draft, an unpublished post and a post
+scheduled for next week are all 404 — the status and the date are checked in the query, not after it.
+
+Each post carries what the blog design shows: `excerpt` (the summary on the cards, written
+separately from `meta_description`, which is for search engines), `cover_image`
+(`{url, alt, width, height}`, or null — the cover on the cards and at the top of the article, which
+is not the sharing image in `social_image_url`), `reading_time` in minutes, `featured` for the
+Featured read at the top of the blog, and `updated_at` for `<lastmod>`. The detail response adds
+`study_tip` (`{title, text, button_label, button_link}`, or null) for the Study tip box under the
+article. Reading time is worked out from the content on every save, so the listing carries it
+without the content; a cover needs a description, and a study tip needs both a title and its words,
+with a button label and link that stand or fall together.
+
+The detail response also carries the post's FAQ block and its structured data, both left off the
+listing so the cards cost nothing extra. `faqs` is a list of `{question, answer, order}` in display
+order, written on the post's own admin screen; an entry missing either half is left out, and a post
+without questions returns `[]`. `structured_data` is the schema.org JSON-LD for the post: an
+`Article` always, a `FAQPage` when it has FAQs, and a `BreadcrumbList` of Home › Blog › the post,
+whose last step carries no `item` because it is the page being read. **The frontend has to render
+each object into its own `<script type="application/ld+json">` element** — returning it here puts
+nothing in the published HTML.
+
+The content itself is cleaned on every save against the allowlist: headings
+`h2`–`h6`, the usual prose markup, links, pictures
+and tables. The editor's source-editing button lets the SEO team write that HTML by hand, which is
+why `class` is restricted to the handful of values the editor itself emits for image and table
+alignment rather than left open; anything else, including every script, event handler, style block
+and `iframe`, does not survive the save.
+
+When a post's slug changes, the old address keeps working: it answers `301 Moved Permanently` with a
+`Location` header for the post's new API address and a body of
+`{"detail": …, "slug": "<new-slug>", "path": "/blog/<new-slug>/"}`, so the frontend can send the
+reader on and search engines see a permanent move. Every slug a post has ever had is kept, redirects
+always point at the post rather than at another slug (so there are no chains and no loops), and a
+slug taken by a live post always wins over a redirect of the same name.
+
+`GET /api/sitemap.xml` lists the published blog posts as addresses on `FRONTEND_BASE_URL`, because
+the pages themselves are rendered by the storefront. Drafts, unpublished posts and posts whose
+publish date has not arrived are left out. A post with no `canonical_url` is listed at
+`/blog/<current slug>/`; one whose canonical URL points at the storefront is listed at that path
+instead; one canonical to another site is left out altogether, since the original lives elsewhere.
+Each app with public pages declares its own entries in `<app>/sitemaps.py`, collected by
+`apps/core/sitemaps.py`.
 
 Clients send `Authorization: Bearer <access token>`. Access tokens last 5 minutes; refresh tokens
 last 30 days with `remember_me`, otherwise 24 hours. Refreshing returns a new refresh token and
@@ -75,14 +128,118 @@ and password-reset links can be copied straight from `docker compose logs web`.
 Google sign-in needs `GOOGLE_CLIENT_IDS` set to the OAuth client ids the frontends use. While it
 is empty, those two endpoints refuse every token.
 
-Payments need `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`. Customers buy as guests: checkout
-creates a pending order and sends them to Stripe's hosted page, and the order only becomes paid
-when Stripe's signed webhook says so. To receive webhooks locally, forward them with the Stripe
-CLI:
+Payments need `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`. There are two ways to pay, and
+neither of them lets the browser decide what anything costs — the price is always worked out from
+the package and the promo code by `apps/billing/pricing.py`, and an order only becomes paid when
+Stripe's signed webhook says so.
+
+* **Embedded** (`POST /api/payments/intent/`, signed in). The card is taken on our own checkout
+  page with Stripe's Payment Element, so card details never reach this server, and there is no
+  redirect. Returns a `client_secret` the browser confirms, then the page polls
+  `GET /api/payments/orders/<uuid>/`. The outcome arrives as `payment_intent.succeeded` or
+  `payment_intent.payment_failed`. A declined card leaves the order `pending` with
+  `failure_code`/`failure_message` set, so the learner can try another card on the same payment;
+  `payment_intent.requires_action` and `payment_intent.processing` clear that reason when the next
+  attempt starts, so the Stripe webhook endpoint must be subscribed to all four events.
+* **Redirect** (`POST /api/payments/checkout/`, open to guests). Creates a pending order and sends
+  the customer to Stripe's hosted page. The outcome arrives as `checkout.session.completed`. Kept
+  as the fallback while the embedded flow is being rolled out.
+
+Both end in the same fulfilment. The embedded intent is created with
+`allowed_payment_method_types: ["card"]`, which has to match the types the frontend builds its
+Payment Element with or Stripe refuses to confirm the payment. Apple Pay and Google Pay are not
+listed there because they are not payment method types of their own — both are cards, and `card`
+is what carries them. Each paying domain still has to be registered with Stripe before the wallet
+buttons appear, in the dashboard or with:
+
+```bash
+uv run python manage.py register_stripe_apple_pay_domain stage.1theory.co.uk
+```
+
+To receive webhooks locally, forward them with the Stripe CLI:
 
 ```bash
 stripe listen --forward-to localhost:8000/api/payments/webhook/stripe/
 ```
+
+#### GA4 purchase tracking
+
+The frontend reports everything up to the moment of payment, but it cannot be trusted to report
+the payment itself: a customer who closes the tab as Stripe takes the money would never send the
+`purchase` event, and that is the one the business counts revenue with. So the purchase is sent
+from the server, from the same webhook that marks the order paid.
+
+Both payment endpoints accept three optional fields, all of which may be absent, `null` or empty —
+a checkout that sends none of them is a normal checkout:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ga_client_id` | string | The GA4 client id, from the `_ga` cookie. |
+| `ga_session_id` | string | The GA4 session id for this visit. |
+| `analytics_consent` | boolean | The customer's Cookiebot **Statistics** answer. |
+
+They are stored on the order and read again when Stripe confirms the payment. A payment attempt
+that sends nothing at all keeps what the earlier one captured, so a retry from a browser with an
+ad blocker does not cost us the evidence; one that sends anything replaces all three together,
+because a consent answer belongs to the client id it arrived with and pairing a new id with an
+older answer would report a visitor who never agreed to be reported.
+
+An event is sent only when all three of these hold: the order is paid, `analytics_consent` is
+exactly `true`, and there is a client id. Marketing consent has nothing to do with it, and the
+presence of a `_ga` cookie is not consent — only the stored answer is read. Set
+`GA4_MEASUREMENT_ID` and `GA4_API_SECRET` to switch sending on; with either missing, nothing is
+sent and nothing else changes.
+
+Delivery is **at most once**, not exactly once. The Measurement Protocol has no idempotency key,
+so when the outcome of a request is unknown — a read timeout, a 5xx — it cannot be repeated
+safely, and a purchase counted twice would overstate revenue in every report that reads it. The
+order is therefore claimed with a single conditional `UPDATE` before anything is sent
+(`ga4_purchase_queued_at`), and a second `UPDATE` records the attempt (`ga4_purchase_attempted_at`)
+before the request goes on the wire, so a worker killed between GA4 accepting the event and the
+result being written cannot run again and send the sale twice. Either mark is given back only when
+GA4 certainly did not receive the event, which is what `Ga4NotDeliveredError` means in
+`apps/integrations/ga4.py` — only a connection that was never opened counts as that; a connection
+lost after the body was sent does not. A read that timed out leaves the marks in place and an error
+in the log naming the order, for someone to reconcile by hand. `ga4_purchase_sent_at` is set only
+after GA4 has accepted the event. All three are visible, read-only, under **Analytics** on the
+order in the admin.
+
+Retries run 1, 5 and 30 minutes apart. After that, and for a purchase paid while GA4 was not yet
+configured, the hourly `send_pending_ga4_purchases` job offers the order again — but only if its
+claim was given back, so an attempt whose outcome GA4 never confirmed is left alone for good.
+
+A 2xx from the Measurement Protocol is not proof that an event was understood — it answers 204 to
+payloads it silently discards. Google's debug endpoint is the only thing that says a payload is
+well formed, and it records nothing, so real purchases never go there. `ga4_purchase_sent_at`
+therefore records that GA4 took the request, not that it counted the sale.
+
+Every event carries `engagement_time_msec`, because Realtime shows nothing without it: a purchase
+sent without one is accepted with a 204 and then never appears.`session_id` matters for the same reason and is sent whenever
+the browser gave us one.
+
+### Contact form
+
+`POST /api/content/contact/` takes the contact page's form and delivers it to the support inbox.
+It is public: a visitor who is not signed in may send a message, and no token is required.
+
+```json
+{ "name": "Ada Lovelace", "email": "ada@example.com", "topic": "billing", "message": "My card was charged twice." }
+```
+
+`name` is 2–60 characters, `email` must be a valid address, `message` is required and at most
+5000 characters, and `topic` is optional — one of `account`, `billing`, `course`, `other`.
+Leading and trailing whitespace is trimmed from all three text fields. A success is `201` with
+`{"message": "Your message has been sent successfully."}`; a bad form is `400` with DRF's
+field-level errors (`{"email": ["Enter a valid email address."]}`).
+
+Delivery is queued the moment the form is accepted, so the message is on its way within seconds;
+the visitor's own address is the reply-to, so replying in the inbox reaches them. The support
+inbox is `SUPPORT_EMAIL` under **Constance > Config** in the admin, which a superuser can change
+without a deploy; it falls back to the `SUPPORT_EMAIL` environment variable while it is empty, and
+it is read fresh on every send, so a change applies to the next message. On `dev` and `stage` it
+must be an address the recipient allowlist in `apps/core/email.py` accepts, or the message is
+dropped rather than delivered. Anything that does not reach the mail provider first time is retried by
+the task itself and then swept every five minutes, so a failure costs minutes rather than an hour.
 
 ### Purchase consent
 
@@ -93,22 +250,42 @@ contacting Stripe. Clients must send the version of the exact wording shown to t
 The two checkboxes remain separate; accepting Terms alone never grants immediate-access consent.
 The successful response is unchanged.
 
-Before enabling purchases, configure `PURCHASE_CONSENT_VERSIONS` as a JSON object keyed by each
-supported consent version. Each entry requires four nonempty strings: `terms_wording`,
-`immediate_access_wording`, `terms_version`, and `privacy_policy_version`. The wording must match
-the frontend, and the document versions must identify the actual Terms and Privacy Policy shown.
+Before enabling purchases, add a version in **Django admin → Billing → Purchase consent versions**.
+Enter the version sent by checkout, both checkbox texts, and the Terms and Privacy Policy versions.
+The wording must match the frontend, and the document versions must identify the actual documents shown.
 For `2026-11-draft`, UK-315 specifies these checkbox texts:
 
 - “I have read the privacy policy and agree to the terms of 1theory.”
 - “I want my access to start straight away, and I understand that once it starts I lose my 14-day right to cancel.”
 
-The actual Terms/Privacy versions still need to be supplied by the business; no draft or
-production legal versions are invented in code. The registry defaults to `{}`; unavailable legal
-configuration returns 503 for otherwise valid requests. An unsupported consent version returns
-400 on `consent_version`. Keep a version available only while clients may legitimately submit
-that wording, and use a new version whenever the displayed wording or linked document versions
-change. Configure the same registry for the web process and workers, and restart them when it
-changes. Local Compose passes the setting from `.env`.
+Create a new version whenever wording or document versions change, and coordinate its identifier
+with the frontend. Saved texts and document versions are read-only. Clear **Is active** once clients
+no longer submit a version. Order snapshots remain available in the order admin.
+
+Existing `PURCHASE_CONSENT_VERSIONS` environment entries continue to work for identifiers absent
+from the admin. To move one into the admin, register the same identifier with identical wording and
+document versions. An inactive admin entry also disables the matching environment entry. Admin
+changes take effect without a restart. Unavailable consent configuration returns 503. An unknown
+version when consent is configured, or an inactive version, returns 400 on `consent_version`.
+
+#### Legal documents
+
+Terms, Privacy and Cookie texts are managed in **Django admin → Legal documents** (role: Legal Manager).
+A document has a type, version, effective date and text. Create it as a draft, then use the
+**Publish the selected drafts** action. Only one version per type is published; publishing archives
+the previous one, and published or archived versions cannot be edited or deleted. `GET /api/legal/`
+returns the current version of each type (`type`, `version`, `date`, `text`), and `GET /api/legal/<type>/`
+returns one, or 404.
+
+Publishing makes a version current at once, so a document can only be published on or after its
+effective date. Checkout records a published document as accepted only when the storefront sends
+the version it showed (`terms_document_version`, `privacy_document_version`, each independent) and
+that is still the current one; otherwise it answers 400 on that field and the storefront must reload
+the documents. The order then stores `terms_version` and `privacy_policy_version` from the document
+and links it (`terms_document`, `privacy_document`), so a later publication never changes an older
+order. Without those fields, or for a type with nothing published yet, checkout keeps the legacy
+version strings of the purchase consent version and links no document. The Cookie
+Policy is served but not recorded on orders: the cookie list comes from Cookiebot.
 
 The order stores both accepted values, server timestamp, consent version, exact checkbox wording
 and Terms/Privacy versions in the same transaction as the purchase attempt. A guest order has no
@@ -135,12 +312,66 @@ to repeat: Stripe redelivers events, and each step checks whether it has already
 
 Access is two dates. `package_expires_at` ends learning access; `account_expires_at` is later by
 `ACCOUNT_LIFETIME_COEFFICIENT` (1.5, editable in the admin), so a lapsed customer can still sign
-in and buy again. Buying while access is live adds the new period onto the end, so nothing paid
-for is lost.
+in and buy again. Buying a course package while a course is live adds the new period onto the
+end, so nothing paid for is lost, even if what courses unlock has changed in between. Anything
+else — mock tests on top of a course, a course on top of mock tests, or a second mock test
+package — starts straight away and runs alongside. The account expiry only ever moves later.
 
-Scheduled jobs run from the `beat` service: expiry reminders at 09:00, telling learners their
+While purchases overlap, the cabinet headline and the CRM's current plan show the course that has
+not ended, falling back to the purchase reaching furthest ahead. Expiry reminders and "access
+ended" notices are skipped only when another purchase carries on and unlocks at least as much, so
+a course ending under live mock tests is still announced, and mock tests ending mid-course are not.
+Material limited to certain packages is open when any live package that unlocks that part of the
+product is listed.
+
+### Packages and features
+
+A package unlocks one or more **features**, ticked in **Django admin → Catalog → Packages**:
+
+| Feature | Unlocks |
+| --- | --- |
+| `lessons` | Topics, lessons, lesson videos and the question checks inside lessons |
+| `practice` | Practice questions, road signs, saved questions and the offline pack |
+| `hazard` | The hazard perception clip library |
+| `exams` | Practice exams and mock tests (`/api/learn/exams/…`) |
+| `ebook` | E-books whose **edition** is *Full e-book* |
+| `compact_ebook` | E-books whose **edition** is *Compact e-book* |
+
+Course packages unlock everything, which is what every package did before features existed;
+existing packages and purchases were migrated that way, so nobody's access changed. Selling another
+part on its own later means adding a value to `Feature` and gating the endpoints that serve it.
+
+**Product line** (`course` or `mock_tests`) decides which sales block lists a package. It does not
+affect access. `GET /api/packages/` lists course packages; `?product_line=mock_tests` lists the mock
+test block; any other value is a 400. Each package now also returns `product_line`, `features` and
+`exam_sittings`. `GET /api/packages/<slug>/` finds a package whichever block it is in, so checkout
+works the same, purchase consent included.
+
+**Exam sittings.** A package with `exams` may set `exam_sittings`; empty means no limit. Every
+submitted exam is charged to one live purchase: one without a limit first (so a course holder never
+spends the mock tests they bought), otherwise the mock test package expiring soonest. Once none are
+left, starting or submitting an exam answers 402 with `"No mock tests left. Buy more to sit
+another."`; past results stay readable. `GET /api/learn/exams/` returns `sittingsRemaining`
+(`null` for no limit).
+
+What a purchase unlocks and how many sittings it allows are copied onto the subscription when it is
+granted, so editing a package never changes what somebody already bought. The cabinet's
+`GET /api/cabinet/subscription/` adds `features` (everything live purchases unlock between them)
+and `exam_sittings_remaining`, and each period adds `product_line`, `features` and `exam_sittings`.
+The order admin shows the product line and the access period; the subscription admin and the CRM's
+access history show what each purchase unlocks and sittings used against the allowance.
+
+A migration seeds three mock test packages from the design — `mock-5` (Starter, £5.99, 5 sittings),
+`mock-10` (Saver, £9.99, 10, featured) and `mock-30` (Best value, £19.99, 30) — each 30 days with
+exams and the compact e-book, active on migrate. Prices, sittings and duration remain editable in
+admin. The compact e-book itself is an `Ebook` with edition *Compact e-book*, written and published
+by the content team.
+
+Scheduled jobs run from the `beat` service: publishing blog posts whose time has come every five
+minutes, expiry reminders at 09:00, telling learners their
 access has ended at 09:30, closing expired accounts at 00:30 (never staff accounts), fulfilling
-lost orders every ten minutes, and telling the CRM about access it was never told about, hourly.
+lost orders every ten minutes, telling the CRM about access it was never told about, hourly, and
+delivering contact messages that are still pending every five minutes.
 There is deliberately no job to revoke learning access, because access is derived from the dates
 every time it is checked.
 
@@ -350,6 +581,70 @@ and mock tests together — newest first, in one request instead of one request 
 }
 ```
 
+### The public e-book landing page
+
+Three endpoints serve the e-book landing page to visitors with no account. They are the only part
+of the learning material anybody can reach without a token, so they are built from their own
+whitelist of fields rather than by filtering the student's responses.
+
+`GET /api/learn/ebook/public/` returns every published e-book with its chapter outline:
+
+```json
+{
+  "ebooks": [
+    {
+      "slug": "study-guide",
+      "title": "Study guide",
+      "description": "Every rule, with room to write.",
+      "sections": [
+        {
+          "slug": "chapter-one",
+          "number": 1,
+          "title": "Introduction",
+          "summary": "Learn the fundamentals.",
+          "isFreeSample": true,
+          "samplePdfUrl": "https://api.example.com/api/learn/ebook/public/samples/chapter-one/"
+        },
+        {
+          "slug": "chapter-two",
+          "number": 2,
+          "title": "Advanced concepts",
+          "summary": "Explore advanced concepts.",
+          "isFreeSample": false,
+          "samplePdfUrl": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+That is the whole response. No chapter text, no cover, no reading progress, no link to the book's
+own document and nothing about any account — the query does not even read the `body_html` column.
+`isFreeSample` is the designation staff made in the back office; `samplePdfUrl` is null until the
+sample PDF for that chapter has actually been uploaded, so the page can tell the two apart instead
+of showing a button that cannot work.
+
+`GET /api/learn/ebook/public/samples/<slug>/` hands over that chapter's PDF, with no token. The slug names a row, never
+a path, and it is looked up only among live chapters of live books that staff flagged *and* gave a
+sample PDF of their own — anything else, including the chapters of the same book, answers 404. With
+a bucket configured the endpoint redirects to a short-lived signed URL for that one object, so the
+bytes never pass through the single worker.
+
+The sample is a separate file from the book, uploaded on the chapter under **The free sample** and
+stored under its own `learning/ebook-sample/` prefix. The book's own document is untouched by all
+of this: it is still served only to buyers, through `GET /api/learn/ebook/<slug>/`, as a signed URL
+that expires. Nothing in the public path reads it, and there is no fallback to it when a sample is
+missing. One chapter per book may be given away, enforced by a database constraint.
+
+`POST /api/learn/ebook/public/sample-request/` takes the "read chapter one for free" form with
+`{"email": "...", "ebookSlug": "study-guide", "studyTipsConsent": true}` and emails the public link above — never the book's own URL. It answers 201 with
+`{"message": ..., "samplePdfUrl": ...}`, 404 for a book that is not published and 409 for one with
+no free chapter, and is throttled to 10 requests an hour per IP address. `studyTipsConsent` is
+recorded only when the visitor ticks it, dated as the record of consent; left out it is false, and
+it is never a condition of the download, which needs no email address at all. The requests are
+listed read-only in the back office under **Ebook sample requests**.
+
 ### Learner notifications
 
 `GET /api/notifications/` returns the signed-in learner's notifications, newest first, as
@@ -389,14 +684,87 @@ it into an HLS ladder with ffmpeg. Playback is authorized per learner and served
 Each run produces two things under one run-scoped prefix: the adaptive ladder (`master.m3u8` plus a
 360p/720p/1080p variant per rung the source is big enough for) and a single `video.mp4` written with
 `-movflags +faststart`, so its `moov` atom is at the front and a player can start before the file
-has finished downloading. `GET /api/learn/media/<id>/playback/` returns the manifest as `url` and
-that file as `mp4Url`; the signed cookies on that response cover the whole prefix, so they cover
-both.
+has finished downloading. `GET /api/learn/media/<id>/playback/` returns the master playlist as
+`url` and that file as `mp4Url`, both authorized for the whole of that video's folder and nothing
+else.
+
+#### How playback is authorized
+
+**CloudFront signed URLs, not signed cookies.** The playback response sets no cookie at all. A
+custom policy is signed over `https://<media host>/learning/video-hls/<media id>/*` and comes back
+as three query parameters — `Policy`, `Signature`, `Key-Pair-Id` — which authorize every file of
+that one video until `expiresAt` (`CLOUDFRONT_SIGNED_TTL_SECONDS`, four hours by default; it has
+to outlast the longest video, because a native player resolves a playlist once and then plays to
+the end on the URLs it found there).
+
+The reason is iOS. The cookies were set on the API's domain and were third-party to the media
+host, so native playback in the Capacitor app discarded them and every segment came back 403.
+Nothing in the chain depends on a cookie, a WebView cookie store or a request header now.
+
+A player cannot be relied on to carry a playlist URL's query string over to the URLs inside that
+playlist — a relative URI is resolved against the URL without its query, which is exactly why
+signing only `master.m3u8` is not enough. So the playlists are not served from the bucket as they
+sit there:
+
+```
+GET /api/learn/media/<id>/playback/      → url: https://api…/api/learn/media/<id>/hls/master.m3u8?pass=…
+GET …/hls/master.m3u8?pass=…             → 720p/index.m3u8  becomes
+                                           https://api…/api/learn/media/<id>/hls/720p/index.m3u8?pass=…
+GET …/hls/720p/index.m3u8?pass=…         → segment_00000.ts becomes
+                                           https://media…/learning/video-hls/<id>/<run>/720p/segment_00000.ts?Policy=…&Signature=…&Key-Pair-Id=…
+                                           and the #EXT-X-KEY URI becomes
+                                           https://api…/api/learn/media/<id>/key/?pass=…
+```
+
+The playlists come from this API so that each URI in them can be rewritten into an absolute URL
+carrying its own authorization; the segments, which are the bulk of the traffic, go straight to
+CloudFront as before. Only URIs are rewritten — every bandwidth, codec, duration and IV ffmpeg
+wrote is passed through — and a URI that is not a plain relative path inside the video's own
+folder is refused rather than signed.
+
+`pass` is a short-lived Django-signed token issued to one learner for one video, for the requests
+a native player makes on its own and cannot put a bearer token on. It authenticates only: whether
+that learner may still watch that video is decided by `may_watch` on every single request, out of
+the same Redis-cached answer playback uses, so a refund takes effect within the minute. A bearer
+token works on these endpoints too, which is what the web player uses.
+
+The authorization is a bearer credential: anyone holding an unexpired URL can fetch what its
+policy covers until it expires. It is scoped to one video's folder, it is `private, no-store` all
+the way back, and nothing logs a whole signed URL or a signature. Because the pass travels in a
+query string, the access log is configured to record the path without it; anything proxying the API
+has to be checked for the same thing.
 
 **The frame rate is never changed.** A hazard clip's hazard windows are counted in frames, so the
 pipeline encodes every output at exactly the rate the source arrived at — `fps=30000/1001` stays
 `30000/1001`, not 30 — and a rate outside `VIDEO_MIN_FRAME_RATE`–`VIDEO_MAX_FRAME_RATE` is refused
 with a message saying what to re-export at, rather than being quietly halved or capped to fit.
+
+Staff upload a video on **Media assets → Add media asset** and it is queued for processing as the
+page saves — the job is dispatched on commit, so the worker can never read a row that is not there
+yet. The asset shows `queued`, then `processing`, then `ready` in the list, with the reason in the
+admin if a run fails. Replacing the file on an existing asset queues the new one; renaming it does
+not. While a first upload is being transcoded the learner is served its source file, as the site
+did before there was any transcoding, so uploading a lesson video does not take it off the site for
+the length of an encode.
+
+#### Encrypted segments
+
+Segments are AES-128 encrypted, so a `.ts` file lifted off the wire will not play in anything. Each
+video has its own key, held in the database and **never** written to the bucket or served through
+CloudFront — the encoder writes the key to a directory outside the one that gets uploaded. The
+playlist points at this API:
+
+```
+#EXT-X-KEY:METHOD=AES-128,URI="https://api.example.com/api/learn/media/<id>/key/?pass=..."
+```
+
+`GET /api/learn/media/<id>/key/` answers with the raw 16 bytes as `application/octet-stream` and
+`Cache-Control: private, no-store`, for a signed-in learner who may watch *that* video — the same
+check playback uses — and 401/403 otherwise. It is reached with a bearer token or with the `pass`
+written into the playlist; a pass issued for one video is refused for another's key.
+
+Be clear about what this buys: it stops casual copying, not a determined ripper. Anyone allowed to
+watch can read the key out of their own browser. It is not DRM and should not be described as such.
 
 ### PWA Web Push
 
@@ -480,6 +848,20 @@ model permissions rather than a role, so a superuser can edit it without grantin
 Each list edits the sort order and the published flag in place, and carries publish and unpublish
 actions for a selection.
 
+Messages sent through the contact form sit in the same section, as *Contact messages*, but are
+read-only and gated like the CRM — the Support Agent role, or `content.view_contactsubmission`
+granted to an account — because they hold a visitor's name, address and whatever they wrote. Each
+row says whether the support inbox has received it, so a message the mail server rejected is
+visible rather than lost. A signed-in visitor's account is shown by id rather than by email
+address: reading contact messages should not also reveal the address a customer registered under,
+which is the CRM's to show. Nothing on these screens can be edited or deleted, whatever
+permissions an account is given.
+
+Where those messages are delivered is set under **Constance > Config**, as `SUPPORT_EMAIL`. It is
+on Django's own model permissions (`constance.change_config`), so it is a superuser's to change
+and no role carries it — the address decides who reads everything the public writes in, and a
+Support Agent who can read the messages should not also be able to redirect them.
+
 The landing page is managed under **Landing page**, on the same model permissions. Its wording is
 a flat key → value store, so marketing can reword the page without a frontend deploy; the note
 beside each key says where the text appears and is never sent to the site. Its pictures and videos
@@ -504,6 +886,16 @@ section and hazard clip that plays the file, and the API hands them out with the
 Only videos show the table, only `.vtt` files whose contents really are WebVTT are accepted, and a
 video with no tracks is served exactly as it was before.
 
+E-books carry a free sample chapter. On a section's page, **The free sample** holds a tick box and
+an upload: tick the box for the one chapter the business is happy to give away, and upload a PDF of
+that chapter alone. The upload is refused unless the bytes really are a PDF, the form refuses the
+tick box without a file, and a second free chapter in the same book is refused by the database. The
+sample is stored apart from the book's own document, which is never served in its place — see *The
+public e-book landing page* above. Visitors who asked for the chapter by email are listed, read
+only, under **Ebook sample requests**, with whether they agreed to study tips and when. Those rows
+are addresses and marketing consent rather than course material, so writing or releasing e-books
+does not come with them: they are granted by the **Marketing Support** role alone.
+
 Reaching the CRM is granted on purpose. `apps/staff` gates the areas holding customer data on
 permissions actually recorded against an account, so being a Django superuser is not by itself a
 way in — a superuser must grant themselves the permission first. That is least privilege by
@@ -514,6 +906,8 @@ Roles are declared in code, in each app's `roles.py`, and created by a migration
 | Role | May |
 |---|---|
 | CRM Manager | Look customers up and read their records |
+| Marketing Support | Read the visitors who asked for a free sample chapter |
+| Support Agent | Read the contact form's messages |
 
 `uv run python manage.py sync_roles` sets each role group's permissions to exactly what the code
 declares, so permissions added by hand in the admin are taken back. No role carries

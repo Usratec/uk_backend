@@ -10,13 +10,14 @@ than in the admin screens.
 
 import hashlib
 import logging
+from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 
 from django.db import transaction
-from django.db.models import Count, Max, Q
+from django.db.models import Count, Exists, Max, OuterRef, Q
 from django.utils import timezone
 
-from apps.core import audit, images
+from apps.core import audit, email, images
 from apps.core.models import PublishStatus
 from apps.learning import hazard_detection, html
 from apps.learning.models import (
@@ -24,6 +25,7 @@ from apps.learning.models import (
     Chapter,
     ContentType,
     Ebook,
+    EbookSampleRequest,
     EbookSection,
     EbookSectionProgress,
     ExamKind,
@@ -53,6 +55,12 @@ logger = logging.getLogger(__name__)
 class NotReadyToPublishError(Exception):
     """The material would not work for students."""
 
+    def __init__(self, problems: list[str]):
+        self.problems = problems
+        super().__init__("; ".join(problems))
+
+
+class StillNeededError(Exception):
     def __init__(self, problems: list[str]):
         self.problems = problems
         super().__init__("; ".join(problems))
@@ -91,7 +99,14 @@ def live_subchapters_of(chapter: Chapter, at=None):
 
 def live_lesson(slug: str, at=None):
     """The one lesson a student may open at this address, or None."""
-    return live_subchapters(Subchapter.objects.select_related("chapter"), at).filter(slug=slug).first()
+    at = at or timezone.now()
+    has_content = live(LearningContent.objects.filter(subchapter=OuterRef("pk")), at)
+    return (
+        live_subchapters(Subchapter.objects.select_related("chapter"), at)
+        .filter(slug=slug)
+        .filter(Exists(has_content))
+        .first()
+    )
 
 
 def live_content_of(subchapter: Subchapter, at=None):
@@ -181,6 +196,11 @@ def problems_with_clip(clip: HazardClip) -> list[str]:
         # Without one there is nothing to spot, and every attempt would score nothing.
         problems.append("This clip has no hazards marked yet.")
 
+    length = clip.duration_seconds
+    if length is not None:
+        for window in windows:
+            problems.extend(messages_for_window_past_length(window, length, named=True))
+
     # Overlapping windows would let one click score for two hazards at once.
     in_order = sorted(windows, key=lambda window: window.starts_at)
     for earlier, later in zip(in_order, in_order[1:], strict=False):
@@ -188,6 +208,22 @@ def problems_with_clip(clip: HazardClip) -> list[str]:
             problems.append(f"'{earlier.label}' and '{later.label}' overlap, so one click would score twice.")
 
     return problems
+
+
+def messages_for_window_past_length(window: HazardWindow, length, *, named: bool = False) -> list[str]:
+    """What to say when a hazard window sits after the clip's Length.
+
+    Saving is still allowed (managers draft timings before Length is settled); these messages
+    feed the readiness check that blocks publish, and the non-blocking note on each admin row.
+    """
+    length_text = f"{float(length):g}"
+    subject = f"'{window.label}'" if named else "This window"
+    messages = []
+    if float(window.starts_at) > float(length):
+        messages.append(f"{subject} starts after the video ({length_text} s)")
+    if float(window.ends_at) > float(length):
+        messages.append(f"{subject} ends after the video ({length_text} s)")
+    return messages
 
 
 def _problems_with_chapter(chapter: Chapter) -> list[str]:
@@ -206,16 +242,41 @@ def _problems_with_subchapter(subchapter: Subchapter) -> list[str]:
     if not _anything_to_serve_in(subchapter):
         problems.append(
             "There is nothing in this lesson for a student to read yet. "
-            "Add a block with something in it — text, a video, a question or a clip — and publish the lesson after."
+            "Publish a block with something in it — text, a video, a question or a clip — then the lesson."
         )
 
     return problems
 
 
-def _anything_to_serve_in(subchapter: Subchapter) -> bool:
-    """Whether at least one block in this lesson would actually show a student something."""
-    blocks = subchapter.content.select_related("media", "question", "hazard_clip")
+def _anything_to_serve_in(subchapter: Subchapter, *, excluding: int | None = None) -> bool:
+    """Whether at least one published block in this lesson would actually show a student something."""
+    blocks = subchapter.content.filter(status=PublishStatus.PUBLISHED).select_related(
+        "media", "question", "hazard_clip"
+    )
+    if excluding is not None:
+        blocks = blocks.exclude(pk=excluding)
     return any(not _problems_with_content_body(block) for block in blocks)
+
+
+def problems_with_unpublishing(instance) -> list[str]:
+    if isinstance(instance, LearningContent):
+        return _problems_with_unpublishing_content(instance)
+    return []
+
+
+def _problems_with_unpublishing_content(content: LearningContent) -> list[str]:
+    subchapter = content.subchapter
+    if not subchapter.is_published:
+        return []
+    if not _anything_to_serve_in(subchapter):
+        return []
+    if _anything_to_serve_in(subchapter, excluding=content.pk):
+        return []
+    return [
+        f"'{subchapter.title}' is published and this is the last block in it a student could read. "
+        "Publish another block with something in it — text, a video, a question or a clip — "
+        "or take the lesson off the site first."
+    ]
 
 
 def warnings_about(instance) -> list[str]:
@@ -252,7 +313,10 @@ def warnings_about(instance) -> list[str]:
             return ["No section of this book is published yet and it has no document, so students will see it empty."]
     if isinstance(instance, HazardClip):
         if instance.duration_seconds is None:
-            return ["This clip has no length, so clicking spread evenly across it will not be spotted."]
+            return [
+                "This clip has no length, so its hazard windows cannot be checked against the video.",
+                "This clip has no length, so clicking spread evenly across it will not be spotted.",
+            ]
     return []
 
 
@@ -333,12 +397,7 @@ def problems_with_exam(exam: PracticeExam) -> list[str]:
 
 
 def _problems_with_content(content: LearningContent) -> list[str]:
-    problems = _problems_with_content_body(content)
-
-    if not content.subchapter.is_published:
-        problems.append(f"Its subchapter '{content.subchapter.title}' is not published, so students cannot reach it.")
-
-    return problems
+    return _problems_with_content_body(content)
 
 
 def _problems_with_content_body(content: LearningContent) -> list[str]:
@@ -416,6 +475,16 @@ def unpublish(*, actor, instance, reason: str = ""):
     require_permission(actor, publish_permission_for(instance))
 
     was = instance.status
+    if was == PublishStatus.DRAFT:
+        return instance
+
+    if isinstance(instance, LearningContent):
+        Subchapter.objects.select_for_update().filter(pk=instance.subchapter_id).first()
+
+    problems = problems_with_unpublishing(instance)
+    if problems:
+        raise StillNeededError(problems)
+
     instance.status = PublishStatus.DRAFT
     instance.save(update_fields=["status", "updated_at"])
 
@@ -1135,7 +1204,13 @@ def time_taken_for(exam: PracticeExam, seconds: int | None) -> int | None:
 
 
 @transaction.atomic
-def record_sitting(student, exam: PracticeExam, result: dict, time_taken_seconds: int | None = None) -> MockAttempt:
+def record_sitting(
+    student,
+    exam: PracticeExam,
+    result: dict,
+    time_taken_seconds: int | None = None,
+    subscription=None,
+) -> MockAttempt:
     """Remember one exam sitting: the score, and every answer and clip that made it up.
 
     The answers are recorded too, so a question got wrong in a mock turns up under "mistakes"
@@ -1143,12 +1218,16 @@ def record_sitting(student, exam: PracticeExam, result: dict, time_taken_seconds
     the same reason: a clip sat in a mock is a go at that clip, and leaving it out would make a
     student's hazard history disagree with the mocks they have sat.
 
+    ``subscription`` is the purchase the sitting is charged to, from
+    ``entitlements.claim_exam_sitting``; a limit on sittings counts the attempts charged to it.
+
     Atomic, so a sitting is never half recorded: the attempt, its answers and its clips are one
     record of one event.
     """
     attempt = MockAttempt.objects.create(
         student=student,
         exam=exam,
+        subscription=subscription,
         score=result["score"],
         total=result["total"],
         passed=result["passed"],
@@ -1517,6 +1596,9 @@ def student_view_of_clip(clip: HazardClip, stats: dict | None = None) -> dict:
     Deliberately without the hazard timings: sending them would tell the student exactly when to
     click, which is the entire thing being tested. Only the clip's own scoring happens here, and
     only after they have committed to their clicks.
+
+    The hazard count and top score are also held back until the student has attempted the clip at
+    least once (UK-227): topScore is five per hazard, so either field would give the count away.
     """
     view = {
         "slug": clip.slug,
@@ -1526,12 +1608,13 @@ def student_view_of_clip(clip: HazardClip, stats: dict | None = None) -> dict:
         "playback": playback_of(clip.media),
         "subtitles": subtitles_of(clip.media),
         "thumbnailUrl": clip.thumbnail_url,
-        "hazards": clip.windows.count(),
-        "topScore": clip.top_score,
         "maxClicks": clip.max_clicks,
     }
     if stats is not None:
         view |= {"attempts": stats["attempts"], "bestScore": stats["bestScore"]}
+        if stats["attempts"] > 0:
+            view["hazards"] = clip.windows.count()
+            view["topScore"] = clip.top_score
     return view
 
 
@@ -1744,3 +1827,118 @@ def student_view_of_ebook(ebook: Ebook) -> dict:
         "contentType": document.content_type if document else None,
         "sizeBytes": document.size_bytes if document else None,
     }
+
+
+class UnknownEbookError(Exception):
+    """No live e-book has that slug."""
+
+
+class NoFreeSampleError(Exception):
+    """The book gives no chapter away, or the chapter it gives away has no PDF yet."""
+
+
+def public_ebooks(at=None):
+    return live(Ebook.objects.all(), at=at).order_by("order", "title")
+
+
+PUBLIC_SECTION_FIELDS = ("id", "ebook_id", "slug", "title", "summary", "order", "is_free_sample", "sample_pdf")
+
+
+def public_view_of_ebook(ebook: Ebook) -> dict:
+    return {"slug": ebook.slug, "title": ebook.title, "description": ebook.description}
+
+
+def public_outline_of(section: EbookSection, number: int, *, sample_url) -> dict:
+    return {
+        "slug": section.slug,
+        "number": number,
+        "title": section.title,
+        "summary": section.summary,
+        "isFreeSample": section.is_free_sample,
+        "samplePdfUrl": sample_url(section) if section.is_free_sample and section.has_sample_pdf else None,
+    }
+
+
+def public_ebook_shelf(*, sample_url, at=None) -> list[dict]:
+    books = list(public_ebooks(at))
+    grouped = _public_sections_by_book(books, at)
+    return [
+        {
+            **public_view_of_ebook(book),
+            "sections": [
+                public_outline_of(section, number, sample_url=sample_url)
+                for number, section in enumerate(grouped.get(book.pk, []), start=1)
+            ],
+        }
+        for book in books
+    ]
+
+
+def _public_sections_by_book(books: list[Ebook], at=None) -> dict[int, list[EbookSection]]:
+    if not books:
+        return {}
+
+    grouped: dict[int, list[EbookSection]] = {}
+    sections = (
+        live(EbookSection.objects.filter(ebook__in=books), at=at)
+        .only(*PUBLIC_SECTION_FIELDS)
+        .order_by("ebook_id", "order", "title")
+    )
+    for section in sections:
+        grouped.setdefault(section.ebook_id, []).append(section)
+    return grouped
+
+
+def free_sample_section(slug: str, at=None) -> EbookSection | None:
+    return (
+        live(EbookSection.objects.select_related("ebook"), at=at)
+        .filter(slug=slug, is_free_sample=True, ebook__in=public_ebooks(at))
+        .exclude(sample_pdf="")
+        .first()
+    )
+
+
+def free_sample_of(ebook: Ebook, at=None) -> EbookSection | None:
+    return live(ebook.sections.all(), at=at).filter(is_free_sample=True).exclude(sample_pdf="").first()
+
+
+@dataclass(frozen=True)
+class SampleRequested:
+    record: EbookSampleRequest
+    section: EbookSection
+
+
+def record_sample_request(
+    *,
+    ebook_slug: str,
+    email_address: str,
+    study_tips_consent: bool,
+    sample_url,
+) -> SampleRequested:
+    ebook = public_ebooks().filter(slug=ebook_slug).first()
+    if ebook is None:
+        raise UnknownEbookError(ebook_slug)
+
+    section = free_sample_of(ebook)
+    if section is None:
+        raise NoFreeSampleError(ebook_slug)
+
+    now = timezone.now()
+    asked = EbookSampleRequest.objects.create(
+        ebook=ebook,
+        email=email_address,
+        study_tips_consent=study_tips_consent,
+        consent_at=now if study_tips_consent else None,
+    )
+
+    email.send(
+        template="ebook_sample",
+        subject=f"Your free chapter of {ebook.title}",
+        to=asked.email,
+        context={
+            "ebook_title": ebook.title,
+            "chapter_title": section.title,
+            "sample_url": sample_url(section),
+        },
+    )
+    return SampleRequested(record=asked, section=section)

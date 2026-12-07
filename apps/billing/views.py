@@ -12,17 +12,25 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import User
 from apps.accounts.serializers import DetailSerializer
-from apps.billing import checkout, history, pricing, webhooks
+from apps.billing import checkout, history, intent, pricing, webhooks
 from apps.billing.serializers import (
+    CURRENCY,
     CheckoutResponseSerializer,
     CheckoutSerializer,
     OrderHistoryItemSerializer,
     OrderHistorySerializer,
     OrderStatusSerializer,
+    PaymentIntentResponseSerializer,
+    PaymentIntentSerializer,
     PromoCodeValidateSerializer,
     PromoCodeValidSerializer,
 )
-from apps.billing.throttling import CheckoutThrottle, OrderStatusThrottle, PromoCodeThrottle
+from apps.billing.throttling import (
+    CheckoutThrottle,
+    OrderStatusThrottle,
+    PaymentIntentThrottle,
+    PromoCodeThrottle,
+)
 from apps.catalog.models import Package
 from apps.integrations import stripe_client
 
@@ -103,8 +111,9 @@ class CheckoutView(APIView):
                 first_name=data.validated_data["first_name"],
                 last_name=data.validated_data["last_name"],
                 promo_code=data.validated_data["promo_code"],
+                analytics=data.validated_data["analytics"],
             )
-        except checkout.PromoCodeUnavailableError:
+        except pricing.PromoCodeUnavailableError:
             return Response(
                 {"detail": "This promo code has just been fully claimed. Please try again without it."},
                 status=status.HTTP_409_CONFLICT,
@@ -127,6 +136,71 @@ class CheckoutView(APIView):
         )
 
 
+class PaymentIntentView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [PaymentIntentThrottle]
+
+    @extend_schema(
+        request=PaymentIntentSerializer,
+        responses={201: PaymentIntentResponseSerializer},
+        summary="Start an embedded payment",
+    )
+    def post(self, request: Request) -> Response:
+        data = PaymentIntentSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+
+        package = _active_package(data.validated_data["package_id"])
+        if package is None:
+            return Response({"package_id": [PACKAGE_UNAVAILABLE]}, status=status.HTTP_400_BAD_REQUEST)
+
+        typed_promo_code = data.validated_data["promo_code"].strip()
+        if typed_promo_code and pricing.find_usable_promo_code(typed_promo_code) is None:
+            return Response({"promo_code": [INVALID_PROMO_CODE]}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            started = intent.start_payment(
+                user=cast(User, request.user),
+                package=package,
+                promo_code=typed_promo_code,
+                consent=data.validated_data["consent_snapshot"],
+                analytics=data.validated_data["analytics"],
+            )
+        except pricing.PromoCodeUnavailableError:
+            return Response(
+                {"promo_code": ["This promo code has just been fully claimed. Please try again without it."]},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except checkout.FreeOrderNotSupportedError:
+            return Response(
+                {
+                    "promo_code": [
+                        "This discount covers the whole price. Please contact support to complete your order."
+                    ]
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except intent.PaymentInFlightError:
+            return Response(
+                {"detail": "Your payment is already going through. Please wait a moment for it to finish."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except (intent.PaymentUnverifiableError, stripe_client.StripeError):
+            return Response(
+                {"detail": "Payment could not be started. Please try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        return Response(
+            {
+                "order_id": str(started.order.id),
+                "client_secret": started.client_secret,
+                "amount_pence": started.amount_pence,
+                "currency": CURRENCY,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
 class OrderStatusView(APIView):
     """Polled by the storefront after payment, until the status turns to paid."""
 
@@ -139,7 +213,7 @@ class OrderStatusView(APIView):
     )
     def get(self, request: Request, order_id: str) -> Response:
         user = cast(User, request.user)
-        order = history.readable_by(user).filter(pk=order_id).select_related("package").first()
+        order = history.readable_by(user).filter(pk=order_id).select_related("package", "promo_code").first()
         if order is None:
             return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response(OrderStatusSerializer(order).data)

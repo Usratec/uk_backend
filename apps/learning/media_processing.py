@@ -1,28 +1,33 @@
 import logging
+import posixpath
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlencode, urljoin
 from uuid import UUID, uuid4
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import F, Q
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.catalog.models import Feature
 from apps.core import audit
 from apps.entitlements import services as entitlements
 from apps.integrations import cloudfront, s3_client
-from apps.learning import services
+from apps.learning import access_cache, hls, key_auth, services, transcode
 from apps.learning.models import (
     ACTIVE_PROCESSING_STATUSES,
+    EDITION_FEATURES,
     Chapter,
-    Ebook,
     EbookSection,
     HazardClip,
     LearningContent,
     MediaAsset,
     MediaKind,
+    PracticeExam,
     Subchapter,
     VideoProcessingStatus,
 )
@@ -46,10 +51,16 @@ SEGMENT_CONTENT_TYPE = "video/mp2t"
 MP4_CONTENT_TYPE = "video/mp4"
 
 
-MANIFEST_CACHE_CONTROL = "private, max-age=60"
+MANIFEST_CACHE_CONTROL = "public, max-age=31536000, immutable"
 
 
 SEGMENT_CACHE_CONTROL = "private, max-age=31536000, immutable"
+
+
+PLAYLIST_MAX_BYTES = 1024 * 1024
+
+
+PLAYLIST_MEMORY_SECONDS = 3600
 
 
 class OutputVerificationError(Exception):
@@ -68,6 +79,10 @@ class PlaybackDeniedError(Exception):
     """This person may not watch this media."""
 
 
+class PlaylistUnavailableError(Exception):
+    """The playlist a player asked for is not in the bucket, or is not one of this video's."""
+
+
 @dataclass(frozen=True)
 class Published:
     previous_prefix: str
@@ -84,7 +99,7 @@ class Playback:
     media_id: str
     kind: str
     url: str
-    cookies: dict[str, str]
+    auth: dict[str, str]
     expires_at: datetime
     qualities: list[str]
     mp4_url: str = ""
@@ -95,6 +110,9 @@ def queue_processing(asset: MediaAsset, *, actor=None, force: bool = False) -> U
         return None
     if not settings.VIDEO_TRANSCODING_ENABLED:
         logger.info("Video processing is switched off, so asset %s stays unprocessed", asset.pk)
+        return None
+    if not s3_client.is_configured():
+        logger.info("No uploads bucket is configured, so asset %s stays unprocessed", asset.pk)
         return None
 
     startable: tuple[VideoProcessingStatus, ...] = (VideoProcessingStatus.UPLOADED,)
@@ -150,6 +168,27 @@ def record_heartbeat(*, asset_id: int, job: UUID) -> bool:
     return bool(beaten)
 
 
+def key_url_for(asset: MediaAsset) -> str:
+    path = reverse("learn-media-key", kwargs={"media_id": asset.upload_token})
+    return urljoin(settings.BACKEND_BASE_URL, path.lstrip("/"))
+
+
+def playlist_url_for(asset: MediaAsset, *, name: str, media_pass: str = "") -> str:
+    path = reverse("learn-media-playlist", kwargs={"media_id": asset.upload_token, "name": name})
+    url = urljoin(settings.BACKEND_BASE_URL, path.lstrip("/"))
+    if not media_pass:
+        return url
+    return f"{url}?{urlencode({key_auth.PASS_PARAM: media_pass})}"
+
+
+def encryption_for(asset: MediaAsset) -> transcode.HlsEncryption | None:
+    if not settings.VIDEO_HLS_ENCRYPTION_ENABLED:
+        return None
+
+    key = bytes(asset.hls_key) if asset.hls_key else transcode.new_hls_key()
+    return transcode.HlsEncryption(key=key, key_uri=key_url_for(asset))
+
+
 def hls_prefix_for(asset: MediaAsset) -> str:
     return f"{settings.VIDEO_HLS_PREFIX.strip('/')}/{asset.upload_token}"
 
@@ -170,6 +209,7 @@ def mark_processing_ready(
     height: int,
     mp4_key: str = "",
     frame_rate: float = 0.0,
+    hls_key: bytes | None = None,
 ) -> Published | None:
     with transaction.atomic():
         previous = (
@@ -188,6 +228,7 @@ def mark_processing_ready(
             processing_status=VideoProcessingStatus.READY,
             hls_prefix=prefix,
             hls_master_key=master_key,
+            hls_key=hls_key,
             mp4_key=mp4_key,
             renditions=renditions,
             duration_seconds=round(duration_seconds, 2),
@@ -303,6 +344,18 @@ def media_for_playback(media_id) -> MediaAsset | None:
     return MediaAsset.objects.filter(upload_token=token, kind=MediaKind.VIDEO).first()
 
 
+def video_folder_of(asset: MediaAsset) -> str:
+    folder = hls_prefix_for(asset)
+    published = (asset.hls_prefix or "").strip("/")
+    if not published or published == folder or published.startswith(f"{folder}/"):
+        return folder
+    return published
+
+
+def signed_auth_for(asset: MediaAsset, *, expires_at: datetime) -> cloudfront.SignedAuth:
+    return cloudfront.signed_auth(key_prefix=video_folder_of(asset), expires_at=int(expires_at.timestamp()))
+
+
 def playback_for(*, student, asset: MediaAsset) -> Playback:
     if asset.kind != MediaKind.VIDEO:
         raise PlaybackNotReadyError("That media is not a video.")
@@ -317,15 +370,19 @@ def playback_for(*, student, asset: MediaAsset) -> Playback:
     expires_at = timezone.now() + timedelta(seconds=settings.CLOUDFRONT_SIGNED_TTL_SECONDS)
 
     if kind == PLAYBACK_HLS:
-        prefix = asset.hls_prefix or hls_prefix_for(asset)
+        auth = signed_auth_for(asset, expires_at=expires_at)
         return Playback(
             media_id=str(asset.upload_token),
             kind=PLAYBACK_HLS,
-            url=cloudfront.url_for(asset.hls_master_key),
-            cookies=cloudfront.signed_cookies(key_prefix=prefix, expires_at=int(expires_at.timestamp())),
+            url=playlist_url_for(
+                asset,
+                name=MASTER_PLAYLIST_NAME,
+                media_pass=key_auth.issue(user=student, asset=asset, expires_at=expires_at),
+            ),
+            auth=auth.as_params(),
             expires_at=expires_at,
             qualities=[str(item.get("name", "")) for item in asset.renditions or []],
-            mp4_url=cloudfront.url_for(asset.mp4_key) if asset.mp4_key else "",
+            mp4_url=cloudfront.authorize(cloudfront.url_for(asset.mp4_key), auth) if asset.mp4_key else "",
         )
 
     if cloudfront.is_configured() and not settings.VIDEO_S3_BUCKET_NAME:
@@ -333,7 +390,7 @@ def playback_for(*, student, asset: MediaAsset) -> Playback:
             media_id=str(asset.upload_token),
             kind=PLAYBACK_PROGRESSIVE,
             url=cloudfront.signed_url(key=asset.file.name, expires_at=int(expires_at.timestamp())),
-            cookies={},
+            auth={},
             expires_at=expires_at,
             qualities=[],
         )
@@ -342,36 +399,141 @@ def playback_for(*, student, asset: MediaAsset) -> Playback:
         media_id=str(asset.upload_token),
         kind=PLAYBACK_PROGRESSIVE,
         url=asset.file.url,
-        cookies={},
+        auth={},
         expires_at=timezone.now() + timedelta(seconds=settings.S3_URL_EXPIRY_SECONDS),
         qualities=[],
     )
 
 
+def playlist_for(*, student, asset: MediaAsset, name: str, held: key_auth.MediaPass | None = None) -> str:
+    if playback_kind(asset) != PLAYBACK_HLS:
+        raise PlaylistUnavailableError("This video has no playlists to serve.")
+
+    run_folder = posixpath.dirname(asset.hls_master_key)
+    key = _playlist_key(run_folder=run_folder, name=name)
+
+    stored = _stored_playlist(key)
+    if stored is None:
+        raise PlaylistUnavailableError("That playlist is not in the bucket.")
+
+    folder = posixpath.dirname(key)
+
+    if held is not None:
+        expires_at = held.expires_at
+        media_pass = held.token
+    else:
+        expires_at = timezone.now() + timedelta(seconds=settings.CLOUDFRONT_SIGNED_TTL_SECONDS)
+        media_pass = key_auth.issue(user=student, asset=asset, expires_at=expires_at)
+
+    auth = signed_auth_for(asset, expires_at=expires_at)
+
+    def resolve(uri: str, tag: str) -> str:
+        if tag in hls.KEY_TAGS:
+            return f"{key_url_for(asset)}?{urlencode({key_auth.PASS_PARAM: media_pass})}"
+
+        child = hls.key_under(directory=folder, uri=uri)
+        if not tag and child.endswith(".m3u8"):
+            return playlist_url_for(asset, name=child.removeprefix(f"{run_folder}/"), media_pass=media_pass)
+        return cloudfront.authorize(cloudfront.url_for(child), auth)
+
+    try:
+        return hls.rewrite(stored, resolve=resolve)
+    except hls.PlaylistError as error:
+        logger.error("A playlist of asset %s holds a URI that will not be authorized: %s", asset.pk, error)
+        raise PlaylistUnavailableError("That playlist cannot be served.") from error
+
+
+def _playlist_key(*, run_folder: str, name: str) -> str:
+    if not run_folder:
+        raise PlaylistUnavailableError("This video has no published playlists.")
+    if not name.endswith(".m3u8"):
+        raise PlaylistUnavailableError("That is not a playlist.")
+    try:
+        return hls.key_under(directory=run_folder, uri=name)
+    except hls.PlaylistError as error:
+        raise PlaylistUnavailableError(str(error)) from error
+
+
+def _stored_playlist(key: str) -> str | None:
+    remembered = _remembered_playlist(key)
+    if remembered is not None:
+        return remembered
+
+    content = s3_client.read_object(key=key, maximum_bytes=PLAYLIST_MAX_BYTES)
+    if content is None:
+        return None
+
+    try:
+        text = content.decode()
+    except UnicodeDecodeError as error:
+        raise PlaylistUnavailableError("That playlist is not readable as text.") from error
+
+    try:
+        cache.set(_playlist_memory_key(key), text, PLAYLIST_MEMORY_SECONDS)
+    except Exception:
+        logger.exception("Could not remember a playlist; it will be fetched again")
+    return text
+
+
+def _remembered_playlist(key: str) -> str | None:
+    try:
+        held = cache.get(_playlist_memory_key(key))
+    except Exception:
+        logger.exception("Could not read a remembered playlist")
+        return None
+    return held if isinstance(held, str) else None
+
+
+def _playlist_memory_key(key: str) -> str:
+    return f"hls_playlist:{key}"
+
+
 def may_watch(*, student, asset: MediaAsset) -> bool:
-    if not entitlements.has_access(student):
+    """Whether the student's package unlocks something live that shows this asset.
+
+    The one answer both the playback endpoint and the segment-key endpoint ask for, so neither can
+    decide differently from the other. Reused for a minute per student and video.
+    """
+    return access_cache.decide(user=student, asset=asset, check=lambda: _may_watch(student=student, asset=asset))
+
+
+def _may_watch(*, student, asset: MediaAsset) -> bool:
+    """The permission check itself.
+
+    Asked per place the asset can appear, each against the feature that serves it there, so a
+    mock test package plays the clips in its exams but not the lesson videos or the clip library.
+    """
+    now = timezone.now()
+    unlocked = set(entitlements.features_of(student, at=now))
+    if not unlocked:
         return False
 
-    now = timezone.now()
-    if _visible_lesson_content(student, asset, now).exists():
+    if Feature.LESSONS in unlocked and _visible_lesson_content(student, asset, now).exists():
         return True
-    if services.live(HazardClip.objects.filter(media=asset), at=now).exists():
+
+    clips = services.live(HazardClip.objects.filter(media=asset), at=now)
+    if Feature.HAZARD in unlocked and clips.exists():
         return True
-    if (
-        services.live(EbookSection.objects.filter(media=asset), at=now)
-        .filter(ebook__in=services.live_ebooks(at=now))
-        .exists()
-    ):
+    live_exams = services.live(PracticeExam.objects.all(), at=now)
+    if Feature.EXAMS in unlocked and clips.filter(exams__in=live_exams).exists():
         return True
-    return services.live(Ebook.objects.filter(file=asset), at=now).exists()
+
+    editions = [edition for edition, feature in EDITION_FEATURES.items() if feature in unlocked]
+    books = services.live_ebooks(at=now).filter(edition__in=editions)
+    if services.live(EbookSection.objects.filter(media=asset, ebook__in=books), at=now).exists():
+        return True
+    return books.filter(file=asset).exists()
 
 
 def _visible_lesson_content(student, asset: MediaAsset, now):
-    content = services.live(LearningContent.objects.filter(media=asset), at=now).filter(
+    """Live lesson material showing the asset, as a video or as a hazard clip inside the lesson."""
+    content = services.live(
+        LearningContent.objects.filter(Q(media=asset) | Q(hazard_clip__media=asset)), at=now
+    ).filter(
         subchapter__in=services.live(Subchapter.objects.all(), at=now),
         subchapter__chapter__in=services.live(Chapter.objects.all(), at=now),
     )
-    return entitlements.visible_content(student, content, at=now)
+    return entitlements.visible_content(student, content, at=now, feature=Feature.LESSONS)
 
 
 def stale_processing(at=None):

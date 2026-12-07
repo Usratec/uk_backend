@@ -11,7 +11,6 @@ pipeline {
         string(name: 'WEB_CONTAINER', defaultValue: '', description: 'Backend container name')
         string(name: 'IMAGE_DIGEST', defaultValue: '', description: 'Validated image: UK ECR repository@sha256:digest')
         string(name: 'API_HOST', defaultValue: '', description: 'API hostname without scheme')
-        string(name: 'COOKIE_DOMAIN', defaultValue: '', description: 'Parent domain shared by API and media')
     }
     stages {
         stage('Check release') {
@@ -21,8 +20,7 @@ set -euo pipefail
 set +x
 uv sync --frozen
 uv run python -m scripts.rollout_video_aws --environment "$ENVIRONMENT" --stack "$STACK_NAME" --cluster "$CLUSTER" \
-  --web-service "$WEB_SERVICE" --container "$WEB_CONTAINER" --image "$IMAGE_DIGEST" \
-  --api-host "$API_HOST" --cookie-domain "$COOKIE_DOMAIN"
+  --web-service "$WEB_SERVICE" --container "$WEB_CONTAINER" --image "$IMAGE_DIGEST" --api-host "$API_HOST"
 '''
             }
         }
@@ -32,8 +30,7 @@ uv run python -m scripts.rollout_video_aws --environment "$ENVIRONMENT" --stack 
 set -euo pipefail
 set +x
 uv run python -m scripts.rollout_video_aws --environment "$ENVIRONMENT" --stack "$STACK_NAME" --cluster "$CLUSTER" \
-  --web-service "$WEB_SERVICE" --container "$WEB_CONTAINER" --image "$IMAGE_DIGEST" \
-  --api-host "$API_HOST" --cookie-domain "$COOKIE_DOMAIN" --apply
+  --web-service "$WEB_SERVICE" --container "$WEB_CONTAINER" --image "$IMAGE_DIGEST" --api-host "$API_HOST" --apply
 '''
             }
         }

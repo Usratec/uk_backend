@@ -1,0 +1,14 @@
+{% include "admin/edit_inline/tabular.html" %}
+
+{% if inline_admin_formset.opts.add_child_url_name %}
+    <div class="p-2">
+        {% if inline_admin_formset.formset.instance.pk %}
+            <a class="btn btn-sm btn-outline-primary addlink"
+               href="{% url inline_admin_formset.opts.add_child_url_name %}?{{ inline_admin_formset.opts.add_child_parent_param }}={{ inline_admin_formset.formset.instance.pk }}">
+                {{ inline_admin_formset.opts.add_child_label }}
+            </a>
+        {% else %}
+            <p class="text-muted mb-0">{{ inline_admin_formset.opts.add_child_hint }}</p>
+        {% endif %}
+    </div>
+{% endif %}

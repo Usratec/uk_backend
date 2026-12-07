@@ -30,14 +30,36 @@ urlpatterns = [
     ),
     # What a learner asks for when they press play.
     path(
+        "learn/media/<uuid:media_id>/key/",
+        media_views.MediaKeyView.as_view(),
+        name="learn-media-key",
+    ),
+    path(
         "learn/media/<uuid:media_id>/playback/",
         media_views.MediaPlaybackView.as_view(),
         name="learn-media-playback",
+    ),
+    # Where the player goes next: `master.m3u8`, and then the variant playlists it names.
+    path(
+        "learn/media/<uuid:media_id>/hls/<path:name>",
+        media_views.MediaPlaylistView.as_view(),
+        name="learn-media-playlist",
     ),
     # The frontend's own words: a chapter is a "topic" and a subchapter is a "lesson".
     path("learn/topics/", api.TopicListView.as_view(), name="learn-topics"),
     path("learn/lessons/<slug:slug>/", api.LessonDetailView.as_view(), name="learn-lesson"),
     path("learn/ebook/", api.EbookView.as_view(), name="learn-ebook"),
+    path("learn/ebook/public/", api.PublicEbookOutlineView.as_view(), name="learn-ebook-public"),
+    path(
+        "learn/ebook/public/samples/<slug:slug>/",
+        api.PublicEbookSampleView.as_view(),
+        name="learn-ebook-sample",
+    ),
+    path(
+        "learn/ebook/public/sample-request/",
+        api.PublicEbookSampleRequestView.as_view(),
+        name="learn-ebook-sample-request",
+    ),
     path("learn/ebook/<slug:slug>/", api.EbookDetailView.as_view(), name="learn-ebook-detail"),
     path("learn/ebook/<slug:slug>/read/", api.EbookSectionReadView.as_view(), name="learn-ebook-section-read"),
     path("learn/signs/", api.SignListView.as_view(), name="learn-signs"),

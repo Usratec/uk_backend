@@ -1,7 +1,7 @@
 """Settings for the automated test suite (pytest and CI)."""
 
 from .base import *  # noqa: F403
-from .base import database, env
+from .base import MOBILE_APP_ORIGINS, database, env
 
 # Long enough to sign JWTs without warnings, but still obviously not a real secret.
 SECRET_KEY = "test-only-not-a-secret-0123456789-abcdefghijklmnopqrstuvwxyz"
@@ -12,7 +12,7 @@ DATABASES = {
 
 # Tests must not depend on hosts or origins configured on the developer's machine.
 ALLOWED_HOSTS = ["testserver"]
-CORS_ALLOWED_ORIGINS = []
+CORS_ALLOWED_ORIGINS = [*MOBILE_APP_ORIGINS]
 CSRF_TRUSTED_ORIGINS = []
 FRONTEND_BASE_URL = "http://frontend.test/"
 BACKEND_BASE_URL = "http://backend.test/"
@@ -47,3 +47,6 @@ PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 WEB_PUSH_VAPID_PUBLIC_KEY = ""
 WEB_PUSH_VAPID_PRIVATE_KEY = ""
 WEB_PUSH_VAPID_SUBJECT = ""
+
+GA4_MEASUREMENT_ID = ""
+GA4_API_SECRET = ""
