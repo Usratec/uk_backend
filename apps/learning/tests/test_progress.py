@@ -18,11 +18,13 @@ from apps.learning import services
 from apps.learning.models import (
     Chapter,
     ExamKind,
+    LearningContent,
     LessonProgress,
     MockAttempt,
     PracticeExam,
     QuestionAttempt,
     SavedQuestion,
+    Subchapter,
 )
 from apps.learning.tests.conftest import sign_in
 
@@ -47,10 +49,9 @@ def saved_url(key: str) -> str:
 
 
 @pytest.fixture
-def live_question(make_question, chapter, publisher):
-    """A published question in a published chapter, answer 'a'."""
-    chapter.status = PublishStatus.PUBLISHED
-    chapter.save(update_fields=["status"])
+def live_question(make_question, chapter, publisher, published_tree):
+    """A published question in a published chapter that a student can actually reach."""
+    chapter.refresh_from_db()
     question = make_question()
     services.publish(actor=publisher, instance=question)
     question.refresh_from_db()
@@ -780,6 +781,16 @@ class TestQuestionsTakenOutOfTheBank:
         self, api, student, live_question, make_question, publisher, chapter
     ):
         other = Chapter.objects.create(slug="motorways", title="Motorways", order=2, status=PublishStatus.PUBLISHED)
+        lesson = Subchapter.objects.create(
+            chapter=other, slug="joining", title="Joining", order=1, status=PublishStatus.PUBLISHED
+        )
+        LearningContent.objects.create(
+            subchapter=lesson,
+            slug="joining-body",
+            title="Body",
+            body_html="<p>Material.</p>",
+            status=PublishStatus.PUBLISHED,
+        )
         elsewhere = make_question(key="elsewhere", chapter=other)
         services.publish(actor=publisher, instance=elsewhere)
         drafted = make_question(key="drafted")

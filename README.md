@@ -210,7 +210,12 @@ claim was given back, so an attempt whose outcome GA4 never confirmed is left al
 
 A 2xx from the Measurement Protocol is not proof that an event was understood — it answers 204 to
 payloads it silently discards. Google's debug endpoint is the only thing that says a payload is
-well formed, and it records nothing, so real purchases never go there.
+well formed, and it records nothing, so real purchases never go there. `ga4_purchase_sent_at`
+therefore records that GA4 took the request, not that it counted the sale.
+
+Every event carries `engagement_time_msec`, because Realtime shows nothing without it: a purchase
+sent without one is accepted with a 204 and then never appears.`session_id` matters for the same reason and is sent whenever
+the browser gave us one.
 
 ### Contact form
 

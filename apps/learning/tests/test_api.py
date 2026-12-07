@@ -81,6 +81,32 @@ class TestTopics:
 
         assert response.data["topics"] == []
 
+    def test_a_published_chapter_with_no_published_lesson_is_hidden(self, api, live_tree, student):
+        empty = Chapter.objects.create(slug="motorways", title="Motorways", order=2, status=PublishStatus.PUBLISHED)
+        Subchapter.objects.create(chapter=empty, slug="joining", title="Joining", order=1)
+
+        response = sign_in(api, student()).get(TOPICS_URL)
+
+        assert [topic["slug"] for topic in response.data["topics"]] == ["road-signs"]
+
+    def test_a_chapter_whose_lesson_was_taken_off_the_site_disappears(self, api, live_tree, student):
+        _, subchapter, _ = live_tree
+        subchapter.status = PublishStatus.DRAFT
+        subchapter.save(update_fields=["status"])
+
+        response = sign_in(api, student()).get(TOPICS_URL)
+
+        assert response.data["topics"] == []
+
+    def test_a_chapter_is_still_shown_while_one_lesson_is_live(self, api, live_tree, student):
+        chapter, _, _ = live_tree
+        Subchapter.objects.create(chapter=chapter, slug="later", title="Later", order=2)
+
+        response = sign_in(api, student()).get(TOPICS_URL)
+
+        topic = response.data["topics"][0]
+        assert [lesson["slug"] for lesson in topic["lessons"]] == ["warning-signs"]
+
     def test_it_is_shown_to_somebody_on_that_package(self, api, live_tree, student, packages):
         chapter, _, _ = live_tree
         chapter.only_for_packages.add(packages["premium"])
@@ -143,10 +169,8 @@ class TestLesson:
 
         assert response.status_code == 404
 
-    def test_a_lesson_with_nothing_published_in_it_is_not_found(self, api, live_tree, student, publisher, content):
-        from apps.learning import services
-
-        services.unpublish(actor=publisher, instance=content)
+    def test_a_lesson_with_nothing_published_in_it_is_not_found(self, api, live_tree, student, content):
+        LearningContent.objects.filter(pk=content.pk).update(status=PublishStatus.DRAFT)
 
         response = sign_in(api, student()).get(lesson_url("warning-signs"))
 

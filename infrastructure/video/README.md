@@ -36,7 +36,15 @@ existing task role and receives a supplementary policy for those prefixes.
 5. Select an environment-specific media host beneath the API's parent domain,
    and an ACM certificate covering it in **us-east-1**. The Route 53 zone must be
    the authoritative public zone. `CookieDomain` must cover API and media hosts.
-   Use exact HTTPS staff and learner origins in `AllowedOrigins`.
+   Use exact HTTPS staff and learner origins in `AllowedOrigins`, and add the two
+   Capacitor app origins, `capacitor://localhost` (iOS) and `https://localhost`
+   (Android), so the player in the app may fetch the manifests and segments. The
+   API allows both unconditionally; CloudFront does not, so an environment left
+   without them serves the app lessons it cannot play. The CloudFront console has
+   been reported to reject origins that are not ordinary HTTPS URLs: if the change
+   set fails on `capacitor://localhost`, keep it out of `AllowedOrigins` and add a
+   viewer-response CloudFront Function that echoes an allow-listed `Origin`
+   together with `Access-Control-Allow-Credentials: true` and `Vary: Origin`.
 6. Create an RSA-2048 key pair. Put only the private PEM in Secrets Manager;
    pass only its public PEM as `SigningPublicKey`. Keep the pair stable across
    deploys. Do not put the private PEM in parameters, source, logs or outputs.
