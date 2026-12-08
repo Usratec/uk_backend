@@ -111,6 +111,16 @@ def grants(subject, feature: str, at=None) -> bool:
     return trial_content.covers_feature(feature)
 
 
+def close(guest: GuestSession, at=None) -> int:
+    at = at or timezone.now()
+    closed = Trial.objects.filter(guest=guest, started_at__lt=at, expires_at__gt=at).update(
+        expires_at=at, updated_at=at
+    )
+    if closed:
+        logger.info("Ended guest %s's trial at %s, because the account claiming it had one already", guest.pk, at)
+    return closed
+
+
 def complete(trial: Trial, at=None) -> Trial:
     with transaction.atomic():
         locked = Trial.objects.select_for_update().get(pk=trial.pk)

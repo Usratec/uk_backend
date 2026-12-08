@@ -51,6 +51,13 @@ def record_sitting(learner, exam: PracticeExam, result: dict, time_taken_seconds
     return None, taken
 
 
+def record_answer(learner, question, correct: bool) -> None:
+    user = account_of(learner)
+    if user is None:
+        return
+    services.record_answer(user, question, correct)
+
+
 def completed_lesson_ids(learner) -> set[int]:
     if account_of(learner) is not None:
         return services.completed_lesson_ids(learner)

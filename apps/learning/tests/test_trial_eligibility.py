@@ -204,6 +204,19 @@ class TestStatus:
 
         assert GuestSession.objects.count() == 0
 
+    def test_a_visitor_with_no_session_is_still_told_about_each_piece_of_content(self, api, trial_world):
+        response = api.get(STATUS_URL)
+
+        assert set(response.data["progress"]) == {"chapter", "hazardClip", "mockTest", "ebookSection"}
+        assert not any(response.data["progress"].values())
+
+    def test_the_progress_a_visitor_is_sent_matches_the_schema(self, api, trial_world):
+        from apps.learning.serializers import TrialProgressSerializer
+
+        response = api.get(STATUS_URL)
+
+        assert TrialProgressSerializer(response.data["progress"]).data == response.data["progress"]
+
     def test_a_subscriber_is_not_eligible_and_is_told_why(self, api, student):
         response = sign_in(api, student()).get(STATUS_URL)
 

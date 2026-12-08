@@ -5,6 +5,7 @@ from django.db import transaction
 
 from apps.accounts import guest_services
 from apps.accounts.models import GuestSession, User
+from apps.entitlements import trial
 from apps.learning import services
 from apps.learning.models import GuestProgress, LessonProgress, MockAttempt
 
@@ -27,7 +28,10 @@ class Moved:
 
 def migrate(*, guest: GuestSession, user: User) -> Moved:
     with transaction.atomic():
+        spent = trial.has_consumed(user)
         guest_services.claim(guest=guest, user=user)
+        if spent:
+            trial.close(guest)
 
         moved = dict.fromkeys(COUNTS, 0)
         kept = dict.fromkeys(COUNTS, 0)

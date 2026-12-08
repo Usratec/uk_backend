@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from django.db.models import Q, QuerySet
+from django.db.models import Exists, OuterRef, Q, QuerySet
 
 from apps.catalog.models import Feature
 from apps.entitlements import trial as entitlement_trial
@@ -93,12 +93,12 @@ def _first_section(at=None):
     )
 
 
-def covers_feature(feature: str, at=None) -> bool:
-    return feature in resolve(at).features
+def covers_feature(feature: str, at=None, trial: "TrialContent | None" = None) -> bool:
+    return feature in (resolve(at) if trial is None else trial).features
 
 
-def allows(content, at=None, feature: str | None = None) -> bool:
-    trial = resolve(at)
+def allows(content, at=None, feature: str | None = None, trial: "TrialContent | None" = None) -> bool:
+    trial = resolve(at) if trial is None else trial
 
     if isinstance(content, Chapter):
         return _is(trial.chapter, content)
@@ -135,36 +135,8 @@ def _question_allowed(trial: TrialContent, question: Question, feature: str | No
     return False
 
 
-def narrow_chapters(queryset: QuerySet, at=None) -> QuerySet:
-    return resolve(at).chapters(queryset)
-
-
-def narrow_subchapters(queryset: QuerySet, at=None) -> QuerySet:
-    return resolve(at).subchapters(queryset)
-
-
-def narrow_content(queryset: QuerySet, at=None) -> QuerySet:
-    return resolve(at).content(queryset)
-
-
-def narrow_questions(queryset: QuerySet, at=None, feature: str | None = None) -> QuerySet:
-    return resolve(at).questions(queryset, feature)
-
-
-def narrow_clips(queryset: QuerySet, at=None) -> QuerySet:
-    return resolve(at).clips(queryset)
-
-
-def narrow_exams(queryset: QuerySet, at=None) -> QuerySet:
-    return resolve(at).exams(queryset)
-
-
-def narrow_sections(queryset: QuerySet, at=None) -> QuerySet:
-    return resolve(at).sections(queryset)
-
-
-def progress_of(learner, at=None) -> dict[str, bool | None]:
-    trial = resolve(at)
+def progress_of(learner, at=None, trial: "TrialContent | None" = None) -> dict[str, bool | None]:
+    trial = resolve(at) if trial is None else trial
     return {
         "chapter": _chapter_done(learner, trial, at),
         "hazardClip": _clip_done(learner, trial),
@@ -173,12 +145,12 @@ def progress_of(learner, at=None) -> dict[str, bool | None]:
     }
 
 
-def is_all_completed(learner, at=None) -> bool:
-    trial = resolve(at)
+def is_all_completed(learner, at=None, trial: "TrialContent | None" = None) -> bool:
+    trial = resolve(at) if trial is None else trial
     if trial.is_empty:
         return False
 
-    done = progress_of(learner, at)
+    done = progress_of(learner, at, trial)
     return all(state for state in done.values() if state is not None)
 
 
@@ -186,10 +158,9 @@ def _chapter_done(learner, trial: TrialContent, at=None) -> bool | None:
     if trial.chapter is None:
         return None
 
+    has_content = services.live(LearningContent.objects.filter(subchapter=OuterRef("pk")), at)
     lessons = set(
-        services.live_subchapters_of(trial.chapter, at)
-        .filter(pk__in=services.live_subchapters(at=at))
-        .values_list("pk", flat=True)
+        services.live_subchapters_of(trial.chapter, at).filter(Exists(has_content)).values_list("pk", flat=True)
     )
     if not lessons:
         return None

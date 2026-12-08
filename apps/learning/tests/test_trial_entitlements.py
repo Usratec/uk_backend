@@ -332,3 +332,82 @@ class TestNobodyAtAll:
         guest_services.claim(guest=session, user=user)
 
         assert as_guest(api, token).get(lesson_url(trial_world["lesson"].slug)).status_code == 401
+
+
+class TestCheckingAnAnswer:
+    def test_a_guest_may_check_an_answer_in_the_trial_chapter(self, on_trial):
+        client, _session, world = on_trial
+
+        response = client.post(
+            reverse("learn-answer"),
+            {"questionId": world["question"].pk, "selected": ["a"]},
+            format="json",
+        )
+
+        assert response.status_code == 200
+        assert response.data["correct"] is True
+
+    def test_checking_an_answer_records_nothing_against_a_guest(self, on_trial):
+        from apps.learning.models import QuestionAttempt
+
+        client, _session, world = on_trial
+
+        client.post(
+            reverse("learn-answer"),
+            {"questionId": world["question"].pk, "selected": ["a"]},
+            format="json",
+        )
+
+        assert QuestionAttempt.objects.count() == 0
+
+    def test_a_question_outside_the_trial_chapter_is_not_found(self, on_trial):
+        client, _session, world = on_trial
+
+        response = client.post(
+            reverse("learn-answer"),
+            {"questionId": world["other_question"].pk, "selected": ["a"]},
+            format="json",
+        )
+
+        assert response.status_code == 404
+
+
+class TestTheTrialMockTestSClips:
+    def test_every_clip_in_the_trial_mock_test_plays(self, on_trial):
+        from apps.learning import media_processing
+
+        _client, session, world = on_trial
+        world["exam"].exam_clips.create(clip=world["other_clip"], order=2)
+
+        assert media_processing.may_watch(student=session, asset=world["other_clip"].media) is True
+
+    def test_a_clip_in_no_trial_content_still_does_not_play(self, on_trial):
+        from apps.learning import media_processing
+
+        _client, session, world = on_trial
+
+        assert media_processing.may_watch(student=session, asset=world["other_clip"].media) is False
+
+
+class TestTheShelfFollowsTheTrial:
+    def test_a_compact_e_book_is_on_the_shelf_when_the_trial_opens_it(self, on_trial):
+        from apps.learning.models import Ebook, EbookEdition
+
+        client, _session, world = on_trial
+        Ebook.objects.filter(pk=world["ebook"].pk).update(edition=EbookEdition.COMPACT)
+
+        response = client.get(EBOOK_URL)
+
+        assert response.status_code == 200
+        assert [book["slug"] for book in response.data["ebooks"]] == [world["ebook"].slug]
+
+    def test_somebody_with_neither_a_plan_nor_a_trial_still_sees_the_full_edition_only(self, api, trial_world):
+        from apps.accounts.models import User
+        from apps.learning.models import Ebook, EbookEdition
+
+        Ebook.objects.filter(pk=trial_world["ebook"].pk).update(edition=EbookEdition.COMPACT)
+        browsing = User.objects.create_user(email="browsing@example.com", password=PASSWORD, first_name="Bo")
+
+        response = sign_in(api, browsing).get(EBOOK_URL)
+
+        assert response.data["ebooks"] == []

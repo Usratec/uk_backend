@@ -52,7 +52,7 @@ def _state_of(subject) -> dict:
             "mockTestSlug": content.exam.slug if content.exam else None,
             "ebookSectionSlug": content.section.slug if content.section else None,
         },
-        "progress": trial_content.progress_of(subject) if subject is not None else {},
+        "progress": trial_content.progress_of(subject, trial=content),
         "hasSubscription": entitlements.has_access(subject) if isinstance(subject, User) else False,
     }
     return state

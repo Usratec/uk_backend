@@ -107,9 +107,15 @@ def visitor_in(request: Request):
 
 
 def reachable(learner, queryset, narrow):
-    if not entitlements.on_trial(learner):
+    unlocked = entitlements.access_now(learner)[1]
+    if unlocked is None:
         return queryset
-    return narrow(queryset)
+    return narrow(unlocked, queryset)
+
+
+def beyond_the_trial(learner, item) -> bool:
+    unlocked = entitlements.access_now(learner)[1]
+    return unlocked is not None and not trial_content.allows(item, trial=unlocked)
 
 
 def plan_needed() -> Response:
@@ -347,7 +353,7 @@ def _editions_on_the_shelf(student) -> list[str]:
     Somebody with the compact e-book is not shown the full one they cannot open, but somebody
     deciding what to buy still sees what the course comes with, as before editions existed.
     """
-    unlocked = set(entitlements.features_of(student))
+    unlocked = entitlements.access_now(student)[0]
     owned = [edition for edition, feature in EDITION_FEATURES.items() if feature in unlocked]
     return owned or [EbookEdition.FULL]
 
@@ -375,11 +381,11 @@ class EbookDetailView(APIView):
             return _not_found()
         if not entitlements.grants_feature(student, ebook.feature):
             return plan_needed()
-        if entitlements.on_trial(student) and not trial_content.allows(ebook):
+        if beyond_the_trial(student, ebook):
             return plan_needed()
 
         read = trial_progress.sections_read_by(student)
-        sections = list(reachable(student, services.ebook_sections(ebook), trial_content.narrow_sections))
+        sections = list(reachable(student, services.ebook_sections(ebook), trial_content.TrialContent.sections))
 
         pages = [
             {**services.section_in_the_contents(section, number, read), "blocks": services.blocks_of_section(section)}
@@ -412,7 +418,7 @@ class EbookSectionReadView(APIView):
             return _not_found()
         if not entitlements.grants_feature(student, section.ebook.feature):
             return plan_needed()
-        if entitlements.on_trial(student) and not trial_content.allows(section):
+        if beyond_the_trial(student, section):
             return plan_needed()
 
         trial_progress.mark_section_read(student, section)
@@ -785,7 +791,7 @@ class AnswerView(APIView):
 
         # Marked on the server: the answer was never in the page for the student to read.
         marked = services.mark_answer(question, submitted.validated_data["selected"])
-        services.record_answer(student, question, marked["correct"])
+        trial_progress.record_answer(student, question, marked["correct"])
         return Response(marked)
 
 
@@ -837,7 +843,7 @@ def _wholly_included(student, exam: PracticeExam) -> tuple[bool, list]:
 
 def exam_for(student, slug: str) -> PracticeExam | None:
     exams = services.live(PracticeExam.objects.all())
-    return reachable(student, exams, trial_content.narrow_exams).filter(slug=slug).first()
+    return reachable(student, exams, trial_content.TrialContent.exams).filter(slug=slug).first()
 
 
 def _may_use_exam(student, exam: PracticeExam) -> tuple[bool, list]:
@@ -871,7 +877,7 @@ class ExamListView(APIView):
             return plan_needed()
 
         exams = services.live(PracticeExam.objects.all()).order_by("order", "title")
-        exams = reachable(student, exams, trial_content.narrow_exams)
+        exams = reachable(student, exams, trial_content.TrialContent.exams)
         kind = request.query_params.get("kind")
         if entitlements.exams_from_mock_tests_only(student):
             # Practice exams can be sold separately; a mock package must not open them.
@@ -1186,7 +1192,7 @@ class HazardClipListView(APIView):
         listing = services.live(
             HazardClip.objects.select_related("media").prefetch_related("windows", "media__subtitles")
         )
-        listing = reachable(student, listing, trial_content.narrow_clips)
+        listing = reachable(student, listing, trial_content.TrialContent.clips)
         clips = list(listing.order_by("order", "title"))
         stats = trial_progress.hazard_stats_for(student, clips)
         return Response({"clips": [services.student_view_of_clip(clip, stats[clip.pk]) for clip in clips]})
@@ -1210,7 +1216,7 @@ class HazardClipView(APIView):
         if not entitlements.grants_feature(student, Feature.HAZARD):
             return None
         clips = HazardClip.objects.select_related("media").prefetch_related("windows", "media__subtitles")
-        return reachable(student, services.live(clips), trial_content.narrow_clips).filter(slug=slug).first()
+        return reachable(student, services.live(clips), trial_content.TrialContent.clips).filter(slug=slug).first()
 
 
 class HazardAttemptView(APIView):
@@ -1230,7 +1236,7 @@ class HazardAttemptView(APIView):
             return plan_needed()
 
         clips = services.live(HazardClip.objects.prefetch_related("windows"))
-        clip = reachable(student, clips, trial_content.narrow_clips).filter(slug=slug).first()
+        clip = reachable(student, clips, trial_content.TrialContent.clips).filter(slug=slug).first()
         if clip is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 

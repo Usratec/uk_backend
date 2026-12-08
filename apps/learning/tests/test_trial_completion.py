@@ -233,3 +233,43 @@ class TestAnEmptyTrial:
 
         started.refresh_from_db()
         assert started.status == TrialStatus.COMPLETED
+
+
+class TestALessonWithNothingLiveInIt:
+    def test_it_is_not_waited_for(self, on_trial):
+        from apps.core.models import PublishStatus
+        from apps.learning.models import Subchapter
+
+        client, _session, started, world = on_trial
+        Subchapter.objects.create(
+            chapter=world["chapter"],
+            slug="empty-lesson",
+            title="Empty lesson",
+            minutes=5,
+            order=2,
+            status=PublishStatus.PUBLISHED,
+        )
+
+        finish_lesson(client, world)
+        finish_clip(client, world)
+        finish_section(client, world)
+        finish_exam(client, world)
+
+        started.refresh_from_db()
+        assert started.status == TrialStatus.COMPLETED
+
+    def test_opening_it_is_still_a_404(self, on_trial):
+        from apps.core.models import PublishStatus
+        from apps.learning.models import Subchapter
+
+        client, _session, _started, world = on_trial
+        Subchapter.objects.create(
+            chapter=world["chapter"],
+            slug="empty-lesson",
+            title="Empty lesson",
+            minutes=5,
+            order=2,
+            status=PublishStatus.PUBLISHED,
+        )
+
+        assert client.get(reverse("learn-lesson", args=["empty-lesson"])).status_code == 404

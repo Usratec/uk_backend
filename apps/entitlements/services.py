@@ -246,21 +246,29 @@ def can_view(user: Subject, content, at=None, feature: str | None = None) -> boo
     return True
 
 
-def _trial_allows(subject: Subject, content, at, feature: str | None) -> bool:
+def _trial_content(subject: Subject, at) -> "TrialContent | None":
     from apps.entitlements import trial
     from apps.learning import trial_content
 
     if trial.active_trial(subject) is None:
+        return None
+    return trial_content.resolve(at)
+
+
+def _trial_allows(subject: Subject, content, at, feature: str | None) -> bool:
+    from apps.learning import trial_content
+
+    unlocked = _trial_content(subject, at)
+    if unlocked is None:
         return False
-    return trial_content.allows(content, at, feature)
+    return trial_content.allows(content, at, feature, trial=unlocked)
 
 
 def _narrowed_to_trial(subject: Subject, queryset, at, narrow):
-    from apps.entitlements import trial
-
-    if trial.active_trial(subject) is None:
+    unlocked = _trial_content(subject, at)
+    if unlocked is None:
         return queryset.none()
-    return narrow(queryset, at)
+    return narrow(unlocked, queryset)
 
 
 def visible_content(user: Subject, queryset, at=None, feature: str | None = None):
@@ -272,7 +280,7 @@ def visible_content(user: Subject, queryset, at=None, feature: str | None = None
     if not _granted(user, at, feature):
         from apps.learning import trial_content
 
-        return _narrowed_to_trial(user, queryset, at, trial_content.narrow_content)
+        return _narrowed_to_trial(user, queryset, at, trial_content.TrialContent.content)
 
     package_ids = packages_of(user, feature, at)
     return queryset.filter(
@@ -293,7 +301,7 @@ def visible_subchapters(user: Subject, queryset, at=None, package_ids=_UNSET, fe
         if not _granted(user, at, feature):
             from apps.learning import trial_content
 
-            return _narrowed_to_trial(user, queryset, at, trial_content.narrow_subchapters)
+            return _narrowed_to_trial(user, queryset, at, trial_content.TrialContent.subchapters)
         package_ids = packages_of(user, feature, at)
 
     return queryset.filter(_allows(package_ids), _allows(package_ids, "chapter__")).distinct()
@@ -306,11 +314,7 @@ def visible_questions(user: Subject, queryset, at=None, feature: str | None = No
     questions too, so a student is never asked about material they cannot read.
     """
     if not _granted(user, at, feature):
-        from apps.learning import trial_content
-
-        return _narrowed_to_trial(
-            user, queryset, at, lambda queryset, at: trial_content.narrow_questions(queryset, at, feature)
-        )
+        return _narrowed_to_trial(user, queryset, at, lambda unlocked, queryset: unlocked.questions(queryset, feature))
 
     return queryset.filter(_allows(packages_of(user, feature, at), "chapter__")).distinct()
 
@@ -319,7 +323,7 @@ def visible_chapters(user: Subject, queryset, at=None, feature: str | None = Non
     if not _granted(user, at, feature):
         from apps.learning import trial_content
 
-        return _narrowed_to_trial(user, queryset, at, trial_content.narrow_chapters)
+        return _narrowed_to_trial(user, queryset, at, trial_content.TrialContent.chapters)
 
     return queryset.filter(_allows(packages_of(user, feature, at))).distinct()
 

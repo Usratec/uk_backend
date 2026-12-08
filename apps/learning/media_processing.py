@@ -392,16 +392,15 @@ def _may_watch(*, student, asset: MediaAsset) -> bool:
     if Feature.LESSONS in unlocked and _visible_lesson_content(student, asset, now).exists():
         return True
 
-    clips = services.live(HazardClip.objects.filter(media=asset), at=now)
-    if trial is not None:
-        clips = trial.clips(clips)
+    all_clips = services.live(HazardClip.objects.filter(media=asset), at=now)
+    clips = all_clips if trial is None else trial.clips(all_clips)
     if Feature.HAZARD in unlocked and clips.exists():
         return True
 
     live_exams = services.live(PracticeExam.objects.all(), at=now)
     if trial is not None:
         live_exams = trial.exams(live_exams)
-    if Feature.EXAMS in unlocked and clips.filter(exams__in=live_exams).exists():
+    if Feature.EXAMS in unlocked and all_clips.filter(exams__in=live_exams).exists():
         return True
 
     editions = [edition for edition, feature in EDITION_FEATURES.items() if feature in unlocked]

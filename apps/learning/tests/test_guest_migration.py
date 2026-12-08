@@ -15,7 +15,7 @@ from apps.learning.models import (
     MockAttempt,
     QuestionAttempt,
 )
-from apps.learning.tests.conftest import PASSWORD, as_guest, sign_in
+from apps.learning.tests.conftest import PASSWORD, as_guest, expire, sign_in
 
 pytestmark = pytest.mark.django_db
 
@@ -41,6 +41,15 @@ def studied(api, guest, trial_world):
         {"answers": {str(trial_world["question"].pk): ["a"]}},
         format="json",
     )
+    return session, token, trial_world
+
+
+@pytest.fixture
+def part_way_through(api, guest, trial_world):
+    session, token = guest
+    trial.start(session)
+    client = as_guest(api, token)
+    client.post(reverse("learn-lesson-complete", args=[trial_world["lesson"].slug]))
     return session, token, trial_world
 
 
@@ -168,6 +177,36 @@ class TestTrialHistoryFollowsThem:
         assert Trial.objects.count() == 2
         assert Trial.objects.filter(pk=theirs.pk).exists()
         assert trial.is_eligible(user) is False
+
+    def test_claiming_a_running_guest_trial_cannot_revive_a_spent_one(self, api, part_way_through):
+        _session, token, _world = part_way_through
+        user = account()
+        expire(Trial.objects.create(user=user, started_at=timezone.now(), expires_at=timezone.now() + TRIAL_DURATION))
+
+        response = as_guest(sign_in(api, user), token).post(CLAIM_URL)
+
+        assert response.status_code == 200
+        assert trial.active_trial(user) is None
+        assert response.data["trial"]["status"] == TrialStatus.EXPIRED
+
+    def test_the_claimed_guest_trial_stops_unlocking_anything(self, api, part_way_through):
+        _session, token, world = part_way_through
+        user = account()
+        expire(Trial.objects.create(user=user, started_at=timezone.now(), expires_at=timezone.now() + TRIAL_DURATION))
+        client = as_guest(sign_in(api, user), token)
+        client.post(CLAIM_URL)
+
+        assert client.get(reverse("learn-lesson", args=[world["lesson"].slug])).status_code == 402
+
+    def test_an_account_with_no_trial_of_its_own_keeps_the_guest_s_remaining_hours(self, api, part_way_through):
+        _session, token, world = part_way_through
+        user = account()
+        client = as_guest(sign_in(api, user), token)
+
+        client.post(CLAIM_URL)
+
+        assert trial.active_trial(user) is not None
+        assert client.get(reverse("learn-lesson", args=[world["lesson"].slug])).status_code == 200
 
     def test_a_guest_who_finished_everything_arrives_with_a_completed_trial(self, api, studied):
         """The claim is the moment the account is first asked whether the trial is finished."""
