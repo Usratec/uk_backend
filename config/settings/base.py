@@ -193,6 +193,7 @@ REST_FRAMEWORK = {
         "trial_start": "20/hour",
         "contact_anon": "5/hour",
         "contact_user": "10/hour",
+        "app_version": "120/minute",
     },
 }
 
@@ -735,6 +736,7 @@ JAZZMIN_SETTINGS = {
         "landing.LandingText": "fas fa-font",
         "landing.LandingMedia": "fas fa-images",
         "core.AuditEvent": "fas fa-clipboard-list",
+        "core.AppVersion": "fas fa-mobile-screen",
         "constance": "fas fa-sliders",
         "constance.Config": "fas fa-sliders",
         "auth": "fas fa-users-cog",
