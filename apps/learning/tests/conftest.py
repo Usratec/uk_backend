@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -15,6 +16,7 @@ from apps.billing.models import Order, OrderStatus
 from apps.catalog.models import Package
 from apps.core.models import PublishStatus
 from apps.entitlements import services as entitlements
+from apps.entitlements.models import TRIAL_DURATION
 from apps.integrations import s3_client
 from apps.learning.models import (
     Chapter,
@@ -473,3 +475,79 @@ def student(db, packages):
         return user
 
     return buy
+
+
+@pytest.fixture
+def trial_world(publisher, make_clip, make_question, make_ebook, make_section):
+    from apps.learning import services
+
+    def publish(instance):
+        services.publish(actor=publisher, instance=instance)
+        instance.refresh_from_db()
+        return instance
+
+    world: dict = {}
+
+    for prefix, order, slug, title in (
+        ("", 1, "first-topic", "First topic"),
+        ("other_", 2, "second-topic", "Second topic"),
+    ):
+        chapter = Chapter.objects.create(slug=slug, title=title, order=order)
+        lesson = Subchapter.objects.create(
+            chapter=chapter, slug=f"{slug}-basics", title=f"{title} basics", minutes=5, order=1
+        )
+        block = LearningContent.objects.create(
+            subchapter=lesson, slug=f"{slug}-intro", title=f"{title} intro", body_html=CONTENT, order=1
+        )
+        publish(chapter)
+        publish(block)
+        publish(lesson)
+        world[f"{prefix}chapter"] = chapter
+        world[f"{prefix}lesson"] = lesson
+        world[f"{prefix}question"] = publish(make_question(key=f"{slug}-q", chapter=chapter))
+
+    world["clip"] = publish(make_clip(slug="country-lane", title="Country lane", order=1))
+    world["other_clip"] = publish(make_clip(slug="school-run", title="School run", order=2))
+
+    world["exam"] = _trial_exam(publish, "mock-1", "Mock test 1", 1, world["question"], world["clip"])
+    world["other_exam"] = _trial_exam(
+        publish, "mock-2", "Mock test 2", 2, world["other_question"], world["other_clip"]
+    )
+
+    book = publish(make_ebook(slug="study-guide", title="Study guide", file=None))
+    world["ebook"] = book
+    world["section"] = publish(make_section(book, slug="hierarchy", title="The hierarchy", order=1))
+    world["other_section"] = publish(make_section(book, slug="second-chapter", title="Second chapter", order=2))
+
+    return world
+
+
+def _trial_exam(publish, slug: str, title: str, order: int, question, clip) -> PracticeExam:
+    exam = PracticeExam.objects.create(
+        slug=slug, title=title, kind=ExamKind.MOCK, pass_mark=1, order=order, time_limit_seconds=600
+    )
+    exam.exam_questions.create(question=question, order=1)
+    exam.exam_clips.create(clip=clip, order=1)
+    return publish(exam)
+
+
+@pytest.fixture
+def guest(db):
+    from apps.accounts import guest_services
+
+    session, token = guest_services.start()
+    return session, token
+
+
+def as_guest(api, token: str):
+    api.credentials(HTTP_X_GUEST_TOKEN=token)
+    return api
+
+
+def expire(trial_row):
+    from apps.entitlements.models import Trial
+
+    past = timezone.now() - timedelta(minutes=1)
+    Trial.objects.filter(pk=trial_row.pk).update(started_at=past - TRIAL_DURATION, expires_at=past)
+    trial_row.refresh_from_db()
+    return trial_row

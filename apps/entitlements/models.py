@@ -1,9 +1,86 @@
+from datetime import timedelta
+
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from django.utils import timezone
 
 from apps.catalog.models import Feature, all_features
 from apps.core.models import TimestampedModel
+
+TRIAL_DURATION = timedelta(hours=48)
+
+
+class TrialStatus(models.TextChoices):
+    ACTIVE = "active", "Active"
+    COMPLETED = "completed", "Completed early"
+    EXPIRED = "expired", "Expired"
+
+
+NOT_STARTED = "not_started"
+
+TRIAL_STATUS_CHOICES = [*TrialStatus.choices, (NOT_STARTED, "Not started")]
+
+
+class Trial(TimestampedModel):
+    user = models.OneToOneField(
+        "accounts.User",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="trial",
+        help_text="The account that started this trial, if it was started while signed in.",
+    )
+    guest = models.OneToOneField(
+        "accounts.GuestSession",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="trial",
+        help_text="The guest session that started this trial, if it was started before signing up.",
+    )
+
+    started_at = models.DateTimeField(help_text="When the 48 hours began, by the server's clock.")
+    expires_at = models.DateTimeField(help_text="When the 48 hours are up. Set on creation and never moved.")
+    completed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When every piece of trial content had been finished, which ends the trial early.",
+    )
+
+    class Meta:
+        ordering = ["-started_at"]
+        indexes = [models.Index(fields=["expires_at"])]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(user__isnull=False, guest__isnull=True)
+                | models.Q(user__isnull=True, guest__isnull=False),
+                name="trial_has_exactly_one_owner",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(expires_at__gt=models.F("started_at")), name="trial_ends_after_it_starts"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        owner = self.user
+        whose = owner.email if owner is not None else f"guest {self.guest_id}"
+        return f"Trial for {whose} ({self.status})"
+
+    @property
+    def status(self) -> str:
+        if self.completed_at is not None:
+            return TrialStatus.COMPLETED
+        return TrialStatus.ACTIVE if timezone.now() < self.expires_at else TrialStatus.EXPIRED
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == TrialStatus.ACTIVE
+
+    @property
+    def seconds_remaining(self) -> int:
+        if not self.is_active:
+            return 0
+        return max(0, int((self.expires_at - timezone.now()).total_seconds()))
 
 
 class RevocationReason(models.TextChoices):

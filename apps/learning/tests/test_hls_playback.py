@@ -476,7 +476,7 @@ class TestAPassCannotExtendItself:
 
     def test_the_segments_it_reaches_stop_working_when_the_pass_does(self, api, streaming, student):
         deadline = timezone.now() + timedelta(minutes=1)
-        token = key_auth.issue(user=student(), asset=streaming, expires_at=deadline)
+        token = key_auth.issue(learner=student(), asset=streaming, expires_at=deadline)
 
         body = self.served(api, streaming, "720p/index.m3u8", token)
 

@@ -200,3 +200,60 @@ def build_course_from(chapters: int) -> None:
             )
         for q in range(4):
             Question.objects.create(chapter=chapter, key=f"c{c}-q{q}", prompt="Which?", status=PublishStatus.PUBLISHED)
+
+
+class TestTheTrialCostsASubscriberNothing:
+    """A purchase short-circuits every trial question, so the trial tables are never read."""
+
+    def test_a_subscriber_s_video_check_never_looks_at_a_trial(self, student, mock_with_clips):
+        from apps.learning import media_processing
+
+        buyer = student()
+        asset = mock_with_clips.exam_clips.first().clip.media
+
+        with CaptureQueriesContext(connection) as queries:
+            media_processing._may_watch(student=buyer, asset=asset)
+
+        assert not [query for query in queries.captured_queries if "entitlements_trial" in query["sql"]]
+
+    def test_a_subscriber_s_exam_listing_never_looks_at_a_trial(self, api, student, mock_with_clips):
+        client = sign_in(api, student())
+        url = reverse("learn-exams")
+        client.get(url)
+
+        with CaptureQueriesContext(connection) as queries:
+            client.get(url)
+
+        assert not [query for query in queries.captured_queries if "entitlements_trial" in query["sql"]]
+
+    def test_a_guest_s_exam_listing_does_not_grow_with_the_catalogue(
+        self, api, guest, trial_world, make_question, publisher
+    ):
+        from apps.entitlements import trial
+        from apps.learning import services as learning_services
+        from apps.learning.models import ExamKind, PracticeExam
+        from apps.learning.tests.conftest import as_guest
+
+        session, token = guest
+        trial.start(session)
+        client = as_guest(api, token)
+        url = reverse("learn-exams")
+        client.get(url)
+
+        with CaptureQueriesContext(connection) as before:
+            client.get(url)
+
+        for index in range(3):
+            question = make_question(key=f"spare-{index}-q")
+            learning_services.publish(actor=publisher, instance=question)
+            extra = PracticeExam.objects.create(
+                slug=f"spare-{index}", title=f"Spare {index}", kind=ExamKind.MOCK, pass_mark=1, order=9 + index
+            )
+            extra.exam_questions.create(question=question, order=1)
+            extra.exam_clips.create(clip=trial_world["other_clip"], order=1)
+            learning_services.publish(actor=publisher, instance=extra)
+
+        with CaptureQueriesContext(connection) as after:
+            client.get(url)
+
+        assert len(after.captured_queries) == len(before.captured_queries)

@@ -41,7 +41,7 @@ def the_pass(body: dict) -> str:
 
 
 def a_pass(user, asset, *, lasting: timedelta = timedelta(hours=1)) -> str:
-    return key_auth.issue(user=user, asset=asset, expires_at=timezone.now() + lasting)
+    return key_auth.issue(learner=user, asset=asset, expires_at=timezone.now() + lasting)
 
 
 def lesson_url(slug: str) -> str:

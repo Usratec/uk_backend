@@ -377,7 +377,7 @@ def playback_for(*, student, asset: MediaAsset) -> Playback:
             url=playlist_url_for(
                 asset,
                 name=MASTER_PLAYLIST_NAME,
-                media_pass=key_auth.issue(user=student, asset=asset, expires_at=expires_at),
+                media_pass=key_auth.issue(learner=student, asset=asset, expires_at=expires_at),
             ),
             auth=auth.as_params(),
             expires_at=expires_at,
@@ -423,7 +423,7 @@ def playlist_for(*, student, asset: MediaAsset, name: str, held: key_auth.MediaP
         media_pass = held.token
     else:
         expires_at = timezone.now() + timedelta(seconds=settings.CLOUDFRONT_SIGNED_TTL_SECONDS)
-        media_pass = key_auth.issue(user=student, asset=asset, expires_at=expires_at)
+        media_pass = key_auth.issue(learner=student, asset=asset, expires_at=expires_at)
 
     auth = signed_auth_for(asset, expires_at=expires_at)
 
@@ -504,23 +504,30 @@ def _may_watch(*, student, asset: MediaAsset) -> bool:
     mock test package plays the clips in its exams but not the lesson videos or the clip library.
     """
     now = timezone.now()
-    unlocked = set(entitlements.features_of(student, at=now))
+    unlocked, trial = entitlements.access_now(student, at=now)
     if not unlocked:
         return False
 
     if Feature.LESSONS in unlocked and _visible_lesson_content(student, asset, now).exists():
         return True
 
-    clips = services.live(HazardClip.objects.filter(media=asset), at=now)
+    all_clips = services.live(HazardClip.objects.filter(media=asset), at=now)
+    clips = all_clips if trial is None else trial.clips(all_clips)
     if Feature.HAZARD in unlocked and clips.exists():
         return True
+
     live_exams = services.live(PracticeExam.objects.all(), at=now)
-    if Feature.EXAMS in unlocked and clips.filter(exams__in=live_exams).exists():
+    if trial is not None:
+        live_exams = trial.exams(live_exams)
+    if Feature.EXAMS in unlocked and all_clips.filter(exams__in=live_exams).exists():
         return True
 
     editions = [edition for edition, feature in EDITION_FEATURES.items() if feature in unlocked]
     books = services.live_ebooks(at=now).filter(edition__in=editions)
-    if services.live(EbookSection.objects.filter(media=asset, ebook__in=books), at=now).exists():
+    sections = services.live(EbookSection.objects.filter(media=asset, ebook__in=books), at=now)
+    if trial is not None:
+        return trial.sections(sections).exists()
+    if sections.exists():
         return True
     return books.filter(file=asset).exists()
 
