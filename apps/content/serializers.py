@@ -1,12 +1,18 @@
 from rest_framework import serializers
 
-from apps.content.models import FAQ, ContactSubmission, ContactTopic, Testimonial
+from apps.content.models import FAQ, ContactSubmission, ContactTopic, SitePage, Testimonial
 
 
 class FAQSerializer(serializers.ModelSerializer):
+    page = serializers.SlugRelatedField[SitePage](
+        slug_field="slug",
+        read_only=True,
+        help_text="The slug of the page this question belongs to, as /api/content/faqs/<slug>/ takes it.",
+    )
+
     class Meta:
         model = FAQ
-        fields = ["id", "question", "answer", "sort_order"]
+        fields = ["id", "question", "answer", "sort_order", "page"]
 
 
 class TestimonialSerializer(serializers.ModelSerializer):

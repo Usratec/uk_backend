@@ -722,6 +722,7 @@ JAZZMIN_SETTINGS = {
         "learning.EbookSectionProgress": "fas fa-bookmark",
         # The copy on the public pages, as opposed to the material students work through.
         "content": "fas fa-pen-nib",
+        "content.SitePage": "fas fa-file-lines",
         "content.FAQ": "fas fa-circle-question",
         "content.Testimonial": "fas fa-quote-right",
         "content.ContactSubmission": "fas fa-envelope-open-text",

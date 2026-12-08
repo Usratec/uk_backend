@@ -1,10 +1,10 @@
 from django.contrib import admin
-from django.db.models import QuerySet
+from django.db.models import Count, QuerySet
 from django.http import HttpRequest
 from django.utils import timezone
 from django.utils.safestring import SafeString
 
-from apps.content.models import FAQ, ContactSubmission, Testimonial
+from apps.content.models import FAQ, ContactSubmission, SitePage, Testimonial
 from apps.staff.admin import PermissionRequiredAdminMixin, ReadOnlyAdminMixin, placeholder
 
 
@@ -26,11 +26,31 @@ class SiteContentAdmin(admin.ModelAdmin):
         self.message_user(request, f"{self._set_published(queryset, False)} unpublished.")
 
 
+@admin.register(SitePage)
+class SitePageAdmin(admin.ModelAdmin):
+    list_display = ["name", "slug", "question_count", "sort_order"]
+    list_editable = ["sort_order"]
+    search_fields = ["name", "slug"]
+    ordering = ["sort_order", "name"]
+    fields = ["name", "slug", "sort_order"]
+    prepopulated_fields = {"slug": ["name"]}
+
+    def get_queryset(self, request: HttpRequest) -> QuerySet:
+        return super().get_queryset(request).annotate(questions=Count("faqs"))
+
+    @admin.display(description="FAQs", ordering="questions")
+    def question_count(self, page: SitePage) -> int:
+        return page.questions  # type: ignore[attr-defined]  # Annotated in get_queryset.
+
+
 @admin.register(FAQ)
 class FAQAdmin(SiteContentAdmin):
-    list_display = ["question", "sort_order", "is_published"]
+    list_display = ["question", "page", "sort_order", "is_published"]
+    list_filter = ["page", "is_published"]
+    list_select_related = ["page"]
+    ordering = ["page__sort_order", "page__name", "sort_order"]
     search_fields = ["question", "answer"]
-    fields = ["question", "answer", "sort_order", "is_published"]
+    fields = ["page", "question", "answer", "sort_order", "is_published"]
 
 
 @admin.register(Testimonial)
