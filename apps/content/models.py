@@ -1,5 +1,7 @@
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models.functions import Lower
+from django.utils.text import slugify
 
 from apps.core.fields import SanitizedImageField
 from apps.core.models import TimestampedModel
@@ -21,13 +23,62 @@ class SiteContent(TimestampedModel):
         ordering = ["sort_order", "id"]
 
 
+class SitePage(TimestampedModel):
+    slug = models.SlugField(
+        max_length=50,
+        unique=True,
+        help_text=(
+            "What the site asks for, e.g. about. Lower case, words joined by hyphens. "
+            "Changing it stops the page that asks for the old one from finding its questions, "
+            "so agree a change with the frontend first."
+        ),
+    )
+    name = models.CharField(max_length=60, help_text="What staff see in these lists, e.g. About us.")
+    sort_order = models.PositiveSmallIntegerField(default=0, help_text="Lower numbers come first in these lists.")
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+        verbose_name = "site page"
+        verbose_name_plural = "site pages"
+        constraints = [
+            models.UniqueConstraint(Lower("slug"), name="content_site_page_slug_unique"),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+    def clean(self) -> None:
+        super().clean()
+        self._normalize_slug()
+
+    def _normalize_slug(self) -> None:
+        self.slug = slugify(self.slug or self.name)[:50]
+
+    def save(self, *args, **kwargs):
+        self._normalize_slug()
+        super().save(*args, **kwargs)
+
+
 class FAQ(SiteContent):
     question = models.CharField(max_length=255)
     answer = models.TextField()
+    page = models.ForeignKey(
+        SitePage,
+        on_delete=models.PROTECT,
+        related_name="faqs",
+        null=True,
+        blank=True,
+        help_text=(
+            "Which page of the site shows this question. Each page has its own set and its own order. "
+            "Left empty the question is on no page of its own: it still reaches the site through the "
+            "list of every question, but no page asks for it by name."
+        ),
+    )
 
     class Meta(SiteContent.Meta):
         verbose_name = "FAQ"
         verbose_name_plural = "FAQs"
+        indexes = [models.Index(fields=["page", "sort_order"], name="content_faq_page_order")]
 
     def __str__(self) -> str:
         return self.question
