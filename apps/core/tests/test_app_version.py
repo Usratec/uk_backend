@@ -146,12 +146,22 @@ class TestCaching:
         assert response.status_code == 200
         assert response.json()["ios"]["min_version"] == "1.0.0"
 
-    def test_a_cached_answer_does_not_go_stale_behind_a_change_staff_made(self, api):
+    def test_a_cached_answer_does_not_go_stale_behind_a_change_staff_made(
+        self, api, django_capture_on_commit_callbacks
+    ):
+        api.get(URL)
+
+        with django_capture_on_commit_callbacks(execute=True):
+            configure(AppPlatform.IOS, "1.4.0", "2.0.0")
+
+        assert api.get(URL).json()["ios"] == {"min_version": "1.4.0", "latest_version": "2.0.0"}
+
+    def test_the_old_value_is_not_dropped_before_the_change_is_committed(self, api):
         api.get(URL)
 
         configure(AppPlatform.IOS, "1.4.0", "2.0.0")
 
-        assert api.get(URL).json()["ios"] == {"min_version": "1.4.0", "latest_version": "2.0.0"}
+        assert api.get(URL).json()["ios"] == {"min_version": "1.0.0", "latest_version": "1.2.0"}
 
     def test_each_platform_is_cached_on_its_own_key(self, api):
         api.get(URL)
@@ -179,10 +189,13 @@ class TestCaching:
 
         assert api.get(URL).json()["android"] == {"min_version": "2.2.2", "latest_version": "3.3.3"}
 
-    def test_deleting_a_row_is_noticed_rather_than_served_from_the_cache(self, api):
+    def test_deleting_a_row_is_noticed_rather_than_served_from_the_cache(
+        self, api, django_capture_on_commit_callbacks
+    ):
         assert api.get(URL).status_code == 200
 
-        AppVersion.objects.get(platform=AppPlatform.IOS).delete()
+        with django_capture_on_commit_callbacks(execute=True):
+            AppVersion.objects.get(platform=AppPlatform.IOS).delete()
 
         assert api.get(URL).status_code == 503
 
@@ -263,6 +276,12 @@ class TestValidation:
     def test_a_trailing_newline_is_a_validation_error_not_a_database_error(self):
         with pytest.raises(ValidationError) as error:
             configure(AppPlatform.IOS, "1.0.0", "1.2.0\n")
+
+        assert "latest_version" in error.value.message_dict
+
+    def test_digits_outside_ascii_are_refused(self):
+        with pytest.raises(ValidationError) as error:
+            configure(AppPlatform.IOS, "1.0.0", "١.٢.٣")
 
         assert "latest_version" in error.value.message_dict
 
@@ -419,22 +438,19 @@ class TestAdmin:
         assert version.platform == AppPlatform.IOS
         assert not AppVersion.objects.filter(platform=AppPlatform.ANDROID).exists()
 
-    def test_deleting_from_the_admin_stops_the_endpoint_serving_the_old_values(self, staff_api, api):
-        assert api.get(URL).status_code == 200
+    def test_a_configuration_cannot_be_deleted_from_the_admin(self, staff_api):
         version = AppVersion.objects.get(platform=AppPlatform.IOS)
 
-        staff_api.post(
+        response = staff_api.post(
             reverse("admin:core_appversion_delete", args=[version.pk]),
             {"post": "yes"},
-            follow=True,
         )
 
-        assert api.get(URL).status_code == 503
+        assert response.status_code == 403
+        assert AppVersion.objects.filter(platform=AppPlatform.IOS).exists()
 
-    def test_a_bulk_delete_from_the_admin_clears_the_cache_too(self, staff_api, api):
-        assert api.get(URL).status_code == 200
-
-        staff_api.post(
+    def test_the_bulk_delete_action_is_not_offered(self, staff_api):
+        response = staff_api.post(
             CHANGELIST,
             {
                 "action": "delete_selected",
@@ -444,8 +460,16 @@ class TestAdmin:
             follow=True,
         )
 
-        assert AppVersion.objects.count() == 0
-        assert api.get(URL).status_code == 503
+        assert response.status_code == 200
+        assert AppVersion.objects.count() == len(AppPlatform.values)
+
+    def test_the_change_form_offers_no_way_to_delete(self, staff_api):
+        version = AppVersion.objects.get(platform=AppPlatform.IOS)
+        delete_url = reverse("admin:core_appversion_delete", args=[version.pk])
+
+        response = staff_api.get(reverse("admin:core_appversion_change", args=[version.pk]))
+
+        assert delete_url.encode() not in response.content
 
     def test_the_version_fields_stay_editable_on_an_existing_configuration(self, staff_api):
         version = AppVersion.objects.get(platform=AppPlatform.IOS)
