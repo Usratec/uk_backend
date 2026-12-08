@@ -39,6 +39,12 @@ urlpatterns = [
         media_views.MediaPlaybackView.as_view(),
         name="learn-media-playback",
     ),
+    # Where the player goes next: `master.m3u8`, and then the variant playlists it names.
+    path(
+        "learn/media/<uuid:media_id>/hls/<path:name>",
+        media_views.MediaPlaylistView.as_view(),
+        name="learn-media-playlist",
+    ),
     path("learn/trial/", trial_views.TrialStatusView.as_view(), name="learn-trial"),
     path("learn/trial/start/", trial_views.TrialStartView.as_view(), name="learn-trial-start"),
     path("learn/guest/claim/", trial_views.GuestClaimView.as_view(), name="learn-guest-claim"),

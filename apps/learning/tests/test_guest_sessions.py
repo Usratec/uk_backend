@@ -1,6 +1,9 @@
+from datetime import timedelta
+
 import pytest
 from django.db import IntegrityError, transaction
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.accounts import guest_services
 from apps.accounts.models import GuestSession, User, hash_token
@@ -181,58 +184,79 @@ class TestPlayingTheTrialVideo:
         assert response.status_code in {200, 409}
 
 
+def a_pass(learner, asset) -> str:
+    from apps.learning import key_auth
+
+    return key_auth.issue(learner=learner, asset=asset, expires_at=timezone.now() + timedelta(hours=1))
+
+
+def key_url_with(asset, token: str) -> str:
+    from apps.learning import key_auth
+
+    return f"{reverse('learn-media-key', args=[asset.upload_token])}?{key_auth.PASS_PARAM}={token}"
+
+
+def encrypted(asset):
+    from apps.learning.models import MediaAsset
+
+    MediaAsset.objects.filter(pk=asset.pk).update(hls_key=b"0123456789abcdef")
+    return asset
+
+
 class TestTheSegmentKeyPass:
-    def test_a_guest_pass_names_the_session_and_not_a_user(self, guest):
+    def test_a_guest_pass_names_the_session_and_not_a_user(self, guest, trial_world):
         from apps.learning import key_auth
 
         session, _token = guest
-        pass_token = key_auth.issue(learner=session)
+        held = key_auth.holder_of(a_pass(session, trial_world["clip"].media), max_age_seconds=300)
 
-        holder = key_auth.holder_of(pass_token, max_age_seconds=300)
-        assert holder == session
+        assert held is not None
+        assert held[0] == session
 
-    def test_a_user_pass_still_names_the_user(self):
+    def test_a_user_pass_still_names_the_user(self, trial_world):
         from apps.learning import key_auth
 
         user = account()
-        holder = key_auth.holder_of(key_auth.issue(learner=user), max_age_seconds=300)
+        held = key_auth.holder_of(a_pass(user, trial_world["clip"].media), max_age_seconds=300)
 
-        assert holder == user
+        assert held is not None
+        assert held[0] == user
 
-    def test_a_claimed_session_s_pass_stops_working(self, guest):
+    def test_a_claimed_session_s_pass_stops_working(self, guest, trial_world):
         from apps.learning import key_auth
 
         session, _token = guest
-        pass_token = key_auth.issue(learner=session)
+        pass_token = a_pass(session, trial_world["clip"].media)
         guest_services.claim(guest=session, user=account())
 
         assert key_auth.holder_of(pass_token, max_age_seconds=300) is None
 
-    def test_the_cookie_alone_fetches_the_key_for_a_trial_clip(self, api, guest, trial_world):
-        from apps.learning import key_auth
-        from apps.learning.models import MediaAsset
-
+    def test_the_pass_alone_fetches_the_key_for_a_trial_clip(self, api, guest, trial_world):
+        """A native player cannot set headers, so the pass in the URL is all it has."""
         session, _token = guest
         trial.start(session)
-        asset = trial_world["clip"].media
-        MediaAsset.objects.filter(pk=asset.pk).update(hls_key=b"0123456789abcdef")
+        asset = encrypted(trial_world["clip"].media)
 
-        api.cookies[key_auth.COOKIE_NAME] = key_auth.issue(learner=session)
-        response = api.get(reverse("learn-media-key", args=[asset.upload_token]))
+        response = api.get(key_url_with(asset, a_pass(session, asset)))
 
         assert response.status_code == 200
 
-    def test_the_cookie_does_not_open_a_locked_clip(self, api, guest, trial_world):
-        from apps.learning import key_auth
-        from apps.learning.models import MediaAsset
-
+    def test_the_pass_does_not_open_a_locked_clip(self, api, guest, trial_world):
         session, _token = guest
         trial.start(session)
-        asset = trial_world["other_clip"].media
-        MediaAsset.objects.filter(pk=asset.pk).update(hls_key=b"0123456789abcdef")
+        asset = encrypted(trial_world["other_clip"].media)
 
-        api.cookies[key_auth.COOKIE_NAME] = key_auth.issue(learner=session)
-        response = api.get(reverse("learn-media-key", args=[asset.upload_token]))
+        response = api.get(key_url_with(asset, a_pass(session, asset)))
+
+        assert response.status_code == 403
+
+    def test_a_pass_only_opens_the_video_it_was_issued_for(self, api, guest, trial_world):
+        session, _token = guest
+        trial.start(session)
+        allowed = encrypted(trial_world["clip"].media)
+        other = encrypted(trial_world["other_clip"].media)
+
+        response = api.get(key_url_with(other, a_pass(session, allowed)))
 
         assert response.status_code == 403
 
@@ -241,7 +265,7 @@ class TestTheSegmentKeyPass:
 
         session, _token = guest
         trial.start(session)
-        api.cookies[key_auth.COOKIE_NAME] = key_auth.issue(learner=session)
+        token = a_pass(session, trial_world["clip"].media)
 
-        assert api.get(reverse("cabinet-profile")).status_code == 401
-        assert api.get(reverse("learn-progress")).status_code == 401
+        assert api.get(f"{reverse('cabinet-profile')}?{key_auth.PASS_PARAM}={token}").status_code == 401
+        assert api.get(f"{reverse('learn-progress')}?{key_auth.PASS_PARAM}={token}").status_code == 401

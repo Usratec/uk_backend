@@ -271,6 +271,10 @@ CELERY_TASK_DEFAULT_QUEUE = env.str("CELERY_TASK_DEFAULT_QUEUE", default="celery
 CELERY_TASK_ROUTES = {"apps.learning.tasks.transcode_video": {"queue": VIDEO_TASK_QUEUE}}
 
 CELERY_BEAT_SCHEDULE = {
+    "deliver-mobile-push": {
+        "task": "apps.notifications.tasks.deliver_pending_push",
+        "schedule": crontab(minute="*"),
+    },
     "send-expiry-reminders": {
         "task": "apps.entitlements.tasks.send_expiry_reminders",
         "schedule": crontab(hour="9", minute="0"),
@@ -348,6 +352,19 @@ WEB_PUSH_VAPID_SUBJECT = env.str("WEB_PUSH_VAPID_SUBJECT", default="mailto:info@
 # accepted if it was issued for one of these, so tokens for other apps cannot be replayed here.
 
 GOOGLE_CLIENT_IDS: list[str] = env.list("GOOGLE_CLIENT_IDS", default=[])
+
+# Apple identifiers must belong to the company's registered apps / Services IDs.
+APPLE_CLIENT_IDS: list[str] = env.list("APPLE_CLIENT_IDS", default=[])
+APPLE_TEAM_ID = env.str("APPLE_TEAM_ID", default="")
+APPLE_KEY_ID = env.str("APPLE_KEY_ID", default="")
+APPLE_PRIVATE_KEY = env.str("APPLE_PRIVATE_KEY", default="").replace("\\n", "\n")
+
+# Enable deletion only after the documented payment-data retention policy is approved.
+ACCOUNT_DELETION_ENABLED = env.bool("ACCOUNT_DELETION_ENABLED", default=False)
+
+# Firebase uses Application Default Credentials, supplied through the environment / secret mount.
+FIREBASE_PROJECT_ID = env.str("FIREBASE_PROJECT_ID", default="")
+FIREBASE_PUSH_ENABLED = env.bool("FIREBASE_PUSH_ENABLED", default=False)
 
 # --- Static files --------------------------------------------------------------------------------
 
@@ -517,7 +534,6 @@ CLOUDFRONT_DOMAIN = env.str("CLOUDFRONT_DOMAIN", default="")
 CLOUDFRONT_KEY_PAIR_ID = env.str("CLOUDFRONT_KEY_PAIR_ID", default="")
 CLOUDFRONT_PRIVATE_KEY = env.str("CLOUDFRONT_PRIVATE_KEY", default="")
 
-CLOUDFRONT_COOKIE_DOMAIN = env.str("CLOUDFRONT_COOKIE_DOMAIN", default="")
 CLOUDFRONT_SIGNED_TTL_SECONDS = env.int("CLOUDFRONT_SIGNED_TTL_SECONDS", default=4 * 60 * 60)
 
 VIDEO_ALLOW_UNSIGNED_PLAYBACK = env.bool("VIDEO_ALLOW_UNSIGNED_PLAYBACK", default=False)
@@ -541,10 +557,11 @@ CORS_URLS_REGEX = r"^/api/.*$"
 CORS_ALLOW_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
 CORS_ALLOW_HEADERS = ["authorization", "content-type"]
 CORS_EXPOSE_HEADERS = ["Retry-After"]
-# The playback endpoint answers with the CloudFront cookies that let the player fetch the
-# manifests and segments, and a browser discards a cross-origin Set-Cookie unless the response
-# says credentials are allowed. Safe here because the origins are an explicit list and never `*`,
-# and because the admin session cookie is SameSite=Lax, so it is still not sent cross-site.
+# Video playback no longer needs this: it is authorized by the URLs themselves, and the endpoint
+# sets no cookie at all. Left on only because a browser rejects the whole response when a request
+# asks for credentials and the answer does not allow them, and the storefront has not been
+# confirmed to have stopped asking. Safe meanwhile because the origins are an explicit list and
+# never `*`, and the admin session cookie is SameSite=Lax, so it is still not sent cross-site.
 # The bucket needs its own CORS rule exposing ETag, because the part uploads do not come here.
 CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS: list[str] = env.list("CSRF_TRUSTED_ORIGINS", default=[])

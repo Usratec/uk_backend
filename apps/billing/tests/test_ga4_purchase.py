@@ -110,6 +110,7 @@ class TestPurchasePayload:
             "transaction_id": str(order.id),
             "value": 26.99,
             "currency": "GBP",
+            "engagement_time_msec": 1,
             "session_id": 1764000000,
             "coupon": "SAVE10",
             "items": [
@@ -130,6 +131,25 @@ class TestPurchasePayload:
 
         assert "session_id" not in params
         assert "coupon" not in params
+
+    def test_says_the_visitor_was_engaged_so_realtime_shows_the_sale(self, order):
+        params = analytics.purchase_payload(tracked_order(order, status=OrderStatus.PAID))["events"][0]["params"]
+
+        assert params["engagement_time_msec"] == 1
+
+    def test_engagement_time_is_a_positive_whole_number_of_milliseconds(self, order):
+        params = analytics.purchase_payload(tracked_order(order, status=OrderStatus.PAID))["events"][0]["params"]
+
+        assert type(params["engagement_time_msec"]) is int
+        assert params["engagement_time_msec"] > 0
+
+    def test_engagement_time_is_sent_even_when_there_is_no_session_id(self, order):
+        tracked = tracked_order(order, status=OrderStatus.PAID, ga_session_id="")
+
+        params = analytics.purchase_payload(tracked)["events"][0]["params"]
+
+        assert "session_id" not in params
+        assert params["engagement_time_msec"] == 1
 
     def test_mock_tests_are_reported_under_their_own_category(self, order):
         order.package.product_line = ProductLine.MOCK_TESTS
@@ -158,6 +178,12 @@ class TestDelivery:
         assert call["params"] == {"measurement_id": "G-TEST123456", "api_secret": "test-secret"}
         assert call["timeout"] == ga4.TIMEOUT
         assert call["redirects"] is False
+
+    def test_the_engagement_time_reaches_the_wire(self, order, ga4_configured, ga4_sent):
+        analytics.deliver(str(tracked_order(order, status=OrderStatus.PAID).pk))
+
+        params = ga4_sent.calls[0]["payload"]["events"][0]["params"]
+        assert params["engagement_time_msec"] == 1
 
     def test_does_not_send_twice_for_the_same_order(self, order, ga4_configured, ga4_sent):
         tracked = tracked_order(order, status=OrderStatus.PAID)

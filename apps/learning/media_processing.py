@@ -1,11 +1,13 @@
 import logging
+import posixpath
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urlencode, urljoin
 from uuid import UUID, uuid4
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import F, Q
 from django.urls import reverse
@@ -15,7 +17,7 @@ from apps.catalog.models import Feature
 from apps.core import audit
 from apps.entitlements import services as entitlements
 from apps.integrations import cloudfront, s3_client
-from apps.learning import access_cache, services, transcode
+from apps.learning import access_cache, hls, key_auth, services, transcode
 from apps.learning.models import (
     ACTIVE_PROCESSING_STATUSES,
     EDITION_FEATURES,
@@ -55,6 +57,12 @@ MANIFEST_CACHE_CONTROL = "public, max-age=31536000, immutable"
 SEGMENT_CACHE_CONTROL = "private, max-age=31536000, immutable"
 
 
+PLAYLIST_MAX_BYTES = 1024 * 1024
+
+
+PLAYLIST_MEMORY_SECONDS = 3600
+
+
 class OutputVerificationError(Exception):
     """The processed output is not completely in the bucket, so it cannot be served."""
 
@@ -69,6 +77,10 @@ class PlaybackNotReadyError(Exception):
 
 class PlaybackDeniedError(Exception):
     """This person may not watch this media."""
+
+
+class PlaylistUnavailableError(Exception):
+    """The playlist a player asked for is not in the bucket, or is not one of this video's."""
 
 
 @dataclass(frozen=True)
@@ -87,7 +99,7 @@ class Playback:
     media_id: str
     kind: str
     url: str
-    cookies: dict[str, str]
+    auth: dict[str, str]
     expires_at: datetime
     qualities: list[str]
     mp4_url: str = ""
@@ -159,6 +171,14 @@ def record_heartbeat(*, asset_id: int, job: UUID) -> bool:
 def key_url_for(asset: MediaAsset) -> str:
     path = reverse("learn-media-key", kwargs={"media_id": asset.upload_token})
     return urljoin(settings.BACKEND_BASE_URL, path.lstrip("/"))
+
+
+def playlist_url_for(asset: MediaAsset, *, name: str, media_pass: str = "") -> str:
+    path = reverse("learn-media-playlist", kwargs={"media_id": asset.upload_token, "name": name})
+    url = urljoin(settings.BACKEND_BASE_URL, path.lstrip("/"))
+    if not media_pass:
+        return url
+    return f"{url}?{urlencode({key_auth.PASS_PARAM: media_pass})}"
 
 
 def encryption_for(asset: MediaAsset) -> transcode.HlsEncryption | None:
@@ -324,6 +344,18 @@ def media_for_playback(media_id) -> MediaAsset | None:
     return MediaAsset.objects.filter(upload_token=token, kind=MediaKind.VIDEO).first()
 
 
+def video_folder_of(asset: MediaAsset) -> str:
+    folder = hls_prefix_for(asset)
+    published = (asset.hls_prefix or "").strip("/")
+    if not published or published == folder or published.startswith(f"{folder}/"):
+        return folder
+    return published
+
+
+def signed_auth_for(asset: MediaAsset, *, expires_at: datetime) -> cloudfront.SignedAuth:
+    return cloudfront.signed_auth(key_prefix=video_folder_of(asset), expires_at=int(expires_at.timestamp()))
+
+
 def playback_for(*, student, asset: MediaAsset) -> Playback:
     if asset.kind != MediaKind.VIDEO:
         raise PlaybackNotReadyError("That media is not a video.")
@@ -338,15 +370,19 @@ def playback_for(*, student, asset: MediaAsset) -> Playback:
     expires_at = timezone.now() + timedelta(seconds=settings.CLOUDFRONT_SIGNED_TTL_SECONDS)
 
     if kind == PLAYBACK_HLS:
-        prefix = asset.hls_prefix or hls_prefix_for(asset)
+        auth = signed_auth_for(asset, expires_at=expires_at)
         return Playback(
             media_id=str(asset.upload_token),
             kind=PLAYBACK_HLS,
-            url=cloudfront.url_for(asset.hls_master_key),
-            cookies=cloudfront.signed_cookies(key_prefix=prefix, expires_at=int(expires_at.timestamp())),
+            url=playlist_url_for(
+                asset,
+                name=MASTER_PLAYLIST_NAME,
+                media_pass=key_auth.issue(learner=student, asset=asset, expires_at=expires_at),
+            ),
+            auth=auth.as_params(),
             expires_at=expires_at,
             qualities=[str(item.get("name", "")) for item in asset.renditions or []],
-            mp4_url=cloudfront.url_for(asset.mp4_key) if asset.mp4_key else "",
+            mp4_url=cloudfront.authorize(cloudfront.url_for(asset.mp4_key), auth) if asset.mp4_key else "",
         )
 
     if cloudfront.is_configured() and not settings.VIDEO_S3_BUCKET_NAME:
@@ -354,7 +390,7 @@ def playback_for(*, student, asset: MediaAsset) -> Playback:
             media_id=str(asset.upload_token),
             kind=PLAYBACK_PROGRESSIVE,
             url=cloudfront.signed_url(key=asset.file.name, expires_at=int(expires_at.timestamp())),
-            cookies={},
+            auth={},
             expires_at=expires_at,
             qualities=[],
         )
@@ -363,10 +399,93 @@ def playback_for(*, student, asset: MediaAsset) -> Playback:
         media_id=str(asset.upload_token),
         kind=PLAYBACK_PROGRESSIVE,
         url=asset.file.url,
-        cookies={},
+        auth={},
         expires_at=timezone.now() + timedelta(seconds=settings.S3_URL_EXPIRY_SECONDS),
         qualities=[],
     )
+
+
+def playlist_for(*, student, asset: MediaAsset, name: str, held: key_auth.MediaPass | None = None) -> str:
+    if playback_kind(asset) != PLAYBACK_HLS:
+        raise PlaylistUnavailableError("This video has no playlists to serve.")
+
+    run_folder = posixpath.dirname(asset.hls_master_key)
+    key = _playlist_key(run_folder=run_folder, name=name)
+
+    stored = _stored_playlist(key)
+    if stored is None:
+        raise PlaylistUnavailableError("That playlist is not in the bucket.")
+
+    folder = posixpath.dirname(key)
+
+    if held is not None:
+        expires_at = held.expires_at
+        media_pass = held.token
+    else:
+        expires_at = timezone.now() + timedelta(seconds=settings.CLOUDFRONT_SIGNED_TTL_SECONDS)
+        media_pass = key_auth.issue(learner=student, asset=asset, expires_at=expires_at)
+
+    auth = signed_auth_for(asset, expires_at=expires_at)
+
+    def resolve(uri: str, tag: str) -> str:
+        if tag in hls.KEY_TAGS:
+            return f"{key_url_for(asset)}?{urlencode({key_auth.PASS_PARAM: media_pass})}"
+
+        child = hls.key_under(directory=folder, uri=uri)
+        if not tag and child.endswith(".m3u8"):
+            return playlist_url_for(asset, name=child.removeprefix(f"{run_folder}/"), media_pass=media_pass)
+        return cloudfront.authorize(cloudfront.url_for(child), auth)
+
+    try:
+        return hls.rewrite(stored, resolve=resolve)
+    except hls.PlaylistError as error:
+        logger.error("A playlist of asset %s holds a URI that will not be authorized: %s", asset.pk, error)
+        raise PlaylistUnavailableError("That playlist cannot be served.") from error
+
+
+def _playlist_key(*, run_folder: str, name: str) -> str:
+    if not run_folder:
+        raise PlaylistUnavailableError("This video has no published playlists.")
+    if not name.endswith(".m3u8"):
+        raise PlaylistUnavailableError("That is not a playlist.")
+    try:
+        return hls.key_under(directory=run_folder, uri=name)
+    except hls.PlaylistError as error:
+        raise PlaylistUnavailableError(str(error)) from error
+
+
+def _stored_playlist(key: str) -> str | None:
+    remembered = _remembered_playlist(key)
+    if remembered is not None:
+        return remembered
+
+    content = s3_client.read_object(key=key, maximum_bytes=PLAYLIST_MAX_BYTES)
+    if content is None:
+        return None
+
+    try:
+        text = content.decode()
+    except UnicodeDecodeError as error:
+        raise PlaylistUnavailableError("That playlist is not readable as text.") from error
+
+    try:
+        cache.set(_playlist_memory_key(key), text, PLAYLIST_MEMORY_SECONDS)
+    except Exception:
+        logger.exception("Could not remember a playlist; it will be fetched again")
+    return text
+
+
+def _remembered_playlist(key: str) -> str | None:
+    try:
+        held = cache.get(_playlist_memory_key(key))
+    except Exception:
+        logger.exception("Could not read a remembered playlist")
+        return None
+    return held if isinstance(held, str) else None
+
+
+def _playlist_memory_key(key: str) -> str:
+    return f"hls_playlist:{key}"
 
 
 def may_watch(*, student, asset: MediaAsset) -> bool:

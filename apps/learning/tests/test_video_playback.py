@@ -1,15 +1,20 @@
 import base64
 import json
+from datetime import timedelta
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from django.urls import reverse
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+from rest_framework.test import APIClient
 
 from apps.core.models import PublishStatus
 from apps.integrations import cloudfront
-from apps.learning import key_auth
+from apps.learning import key_auth, media_processing
 from apps.learning.models import (
     ContentType,
     EbookSection,
@@ -31,6 +36,14 @@ def playback_url(media_id) -> str:
     return reverse("learn-media-playback", args=[media_id])
 
 
+def the_pass(body: dict) -> str:
+    return parse_qs(urlsplit(body["url"]).query)[key_auth.PASS_PARAM][0]
+
+
+def a_pass(user, asset, *, lasting: timedelta = timedelta(hours=1)) -> str:
+    return key_auth.issue(learner=user, asset=asset, expires_at=timezone.now() + lasting)
+
+
 def lesson_url(slug: str) -> str:
     return reverse("learn-lesson", args=[slug])
 
@@ -50,7 +63,7 @@ def distribution(settings, signing_key):
     settings.CLOUDFRONT_DOMAIN = DISTRIBUTION
     settings.CLOUDFRONT_KEY_PAIR_ID = "K1EXAMPLE"
     settings.CLOUDFRONT_PRIVATE_KEY = signing_key
-    settings.CLOUDFRONT_COOKIE_DOMAIN = ".1theory.test"
+    settings.BACKEND_BASE_URL = "https://api.1theory.test/"
     cloudfront._load_private_key.cache_clear()
     return settings
 
@@ -108,9 +121,9 @@ class TestWhoMayPlay:
         assert response.status_code == 200
         body = response.json()
         assert body["playbackType"] == "hls"
-        assert body["url"] == f"https://{DISTRIBUTION}/{asset.hls_master_key}"
+        assert body["url"] == media_processing.playlist_url_for(asset, name="master.m3u8", media_pass=the_pass(body))
         assert body["qualities"] == ["360p", "720p", "1080p"]
-        assert body["withCredentials"] is True
+        assert body["withCredentials"] is False
 
     def test_an_anonymous_request_is_refused(self, api, lesson_video, distribution):
         _, asset = lesson_video
@@ -176,38 +189,159 @@ class TestWhoMayPlay:
         assert sign_in(api, editor).get(playback_url(asset.upload_token)).status_code == 402
 
 
-class TestWhatIsHandedOver:
-    def test_the_cookies_are_set_on_the_response_and_not_in_the_body(self, learner, lesson_video, distribution):
+class TestNothingHoldsOnToTheCredentials:
+    def test_a_signed_playback_response_may_not_be_stored(self, learner, lesson_video, distribution):
         _, asset = lesson_video
 
         response = learner.get(playback_url(asset.upload_token))
 
-        assert cloudfront.POLICY_COOKIE in response.cookies
-        assert cloudfront.SIGNATURE_COOKIE in response.cookies
-        assert response.cookies[cloudfront.KEY_PAIR_COOKIE].value == "K1EXAMPLE"
-        assert "cookies" not in response.json()
-        assert cloudfront.SIGNATURE_COOKIE not in response.content.decode()
+        assert response.status_code == 200
+        assert response["Cache-Control"] == "private, no-store"
+        assert response["Pragma"] == "no-cache"
 
-    def test_the_cookies_are_locked_to_the_distribution_and_sent_securely(self, learner, lesson_video, distribution):
+    def test_the_credentials_are_still_there_to_be_protected(self, learner, lesson_video, distribution):
         _, asset = lesson_video
 
-        cookie = learner.get(playback_url(asset.upload_token)).cookies[cloudfront.POLICY_COOKIE]
+        response = learner.get(playback_url(asset.upload_token))
 
-        assert cookie["domain"] == ".1theory.test"
-        assert cookie["secure"]
-        assert cookie["httponly"]
-        assert cookie["samesite"] == "None"
+        assert sorted(response.json()["auth"]) == ["Key-Pair-Id", "Policy", "Signature"]
+        assert response["Cache-Control"] == "private, no-store"
+
+    def test_a_progressive_response_is_not_stored_either_because_its_url_is_signed(
+        self, learner, lesson_video, distribution
+    ):
+        _, asset = lesson_video
+        MediaAsset.objects.filter(pk=asset.pk).update(
+            processing_status=VideoProcessingStatus.LEGACY, hls_master_key="", hls_prefix=""
+        )
+
+        response = learner.get(playback_url(asset.upload_token))
+
+        assert response.json()["playbackType"] == "progressive"
+        assert "Signature=" in response.json()["url"]
+        assert response["Cache-Control"] == "private, no-store"
+
+    def test_the_bucket_fallback_is_not_stored_either(self, learner, lesson_video):
+        _, asset = lesson_video
+
+        response = learner.get(playback_url(asset.upload_token))
+
+        assert response.json()["playbackType"] == "progressive"
+        assert response["Cache-Control"] == "private, no-store"
+
+    @pytest.mark.parametrize(
+        ("status", "code"),
+        [
+            (VideoProcessingStatus.PENDING_UPLOAD, 409),
+            (VideoProcessingStatus.CANCELLED, 409),
+        ],
+    )
+    def test_a_refusal_is_not_stored_against_the_next_request_either(
+        self, learner, lesson_video, distribution, status, code
+    ):
+        _, asset = lesson_video
+        MediaAsset.objects.filter(pk=asset.pk).update(processing_status=status, hls_master_key="")
+
+        response = learner.get(playback_url(asset.upload_token))
+
+        assert response.status_code == code
+        assert response["Cache-Control"] == "private, no-store"
+
+    def test_a_learner_without_a_plan_is_refused_and_that_is_not_stored(self, api, lesson_video, distribution):
+        from apps.accounts.models import User
+
+        _, asset = lesson_video
+        nobody = User.objects.create_user(email="uncached@example.com", first_name="Nobody")
+
+        response = sign_in(api, nobody).get(playback_url(asset.upload_token))
+
+        assert response.status_code == 402
+        assert response["Cache-Control"] == "private, no-store"
+        assert "auth" not in response.json()
+
+    def test_an_unknown_video_is_not_stored_either(self, learner, distribution):
+        response = learner.get(playback_url(uuid4()))
+
+        assert response.status_code == 404
+        assert response["Cache-Control"] == "private, no-store"
+
+    def test_no_playback_path_is_publicly_cacheable(self, learner, lesson_video, distribution):
+        content, asset = lesson_video
+
+        for url in (playback_url(asset.upload_token), playback_url(uuid4())):
+            policy = learner.get(url).get("Cache-Control", "")
+            assert "public" not in policy
+            assert "no-store" in policy
+
+        assert "public" not in learner.get(lesson_url(content.subchapter.slug)).get("Cache-Control", "")
+
+    def test_the_authorization_itself_is_never_logged(self, learner, lesson_video, distribution, caplog):
+        _, asset = lesson_video
+
+        with caplog.at_level(0):
+            body = learner.get(playback_url(asset.upload_token)).json()
+
+        logged = caplog.text
+        assert body["auth"]["Signature"] not in logged
+        assert body["auth"]["Policy"] not in logged
+
+
+class TestWhatIsHandedOver:
+    def test_no_cookie_is_set_at_all(self, learner, lesson_video, distribution):
+        _, asset = lesson_video
+
+        response = learner.get(playback_url(asset.upload_token))
+
+        assert response.status_code == 200
+        assert not response.cookies
+        assert "Set-Cookie" not in response
+
+    def test_the_authentication_parameters_are_in_the_body(self, learner, lesson_video, distribution):
+        _, asset = lesson_video
+
+        body = learner.get(playback_url(asset.upload_token)).json()
+
+        assert sorted(body["auth"]) == ["Key-Pair-Id", "Policy", "Signature"]
+        assert body["auth"]["Key-Pair-Id"] == "K1EXAMPLE"
+        assert body["auth"]["Policy"] and body["auth"]["Signature"]
 
     def test_the_policy_covers_every_file_of_this_video_and_no_other(self, learner, lesson_video, distribution):
         _, asset = lesson_video
         other = ready_video("Another video")
 
-        encoded = learner.get(playback_url(asset.upload_token)).cookies[cloudfront.POLICY_COOKIE].value
-        policy = json.loads(base64.b64decode(encoded.translate(str.maketrans("-_~", "+=/"))))
+        body = learner.get(playback_url(asset.upload_token)).json()
 
+        policy = json.loads(base64.b64decode(body["auth"]["Policy"].translate(str.maketrans("-_~", "+=/"))))
         resource = policy["Statement"][0]["Resource"]
-        assert resource == f"https://{DISTRIBUTION}/{asset.hls_prefix}/*"
+        assert resource == f"https://{DISTRIBUTION}/{media_processing.hls_prefix_for(asset)}/*"
         assert str(other.upload_token) not in resource
+
+    def test_the_policy_expires_with_the_authorization(self, learner, lesson_video, distribution):
+        _, asset = lesson_video
+
+        body = learner.get(playback_url(asset.upload_token)).json()
+
+        policy = json.loads(base64.b64decode(body["auth"]["Policy"].translate(str.maketrans("-_~", "+=/"))))
+        expires_at = parse_datetime(body["expiresAt"])
+        assert expires_at is not None
+        assert policy["Statement"][0]["Condition"]["DateLessThan"]["AWS:EpochTime"] == int(expires_at.timestamp())
+
+    def test_the_progressive_mp4_is_signed_for_the_same_window(self, learner, lesson_video, distribution):
+        _, asset = lesson_video
+        MediaAsset.objects.filter(pk=asset.pk).update(mp4_key=f"{asset.hls_prefix}/video.mp4")
+
+        body = learner.get(playback_url(asset.upload_token)).json()
+
+        assert body["mp4Url"].startswith(f"https://{DISTRIBUTION}/{asset.hls_prefix}/video.mp4?")
+        assert parse_qs(urlsplit(body["mp4Url"]).query)["Policy"] == [body["auth"]["Policy"]]
+
+    def test_no_signing_material_is_handed_over(self, learner, lesson_video, distribution, signing_key):
+        _, asset = lesson_video
+
+        body = learner.get(playback_url(asset.upload_token)).content.decode()
+
+        assert "PRIVATE KEY" not in body
+        assert signing_key.splitlines()[1] not in body
 
     def test_the_private_bucket_key_is_never_in_the_response(self, learner, lesson_video, distribution):
         _, asset = lesson_video
@@ -226,6 +360,7 @@ class TestWhatIsHandedOver:
         assert response.status_code == 200
         assert response.json()["playbackType"] == "progressive"
         assert response.json()["withCredentials"] is False
+        assert response.json()["auth"] == {}
         assert not response.cookies
 
 
@@ -323,7 +458,7 @@ class TestNoRawSourceUrlReachesALearner:
 
         assert response.status_code == 200
         assert response.json()["playbackType"] == "hls"
-        assert response.json()["url"] == f"https://{DISTRIBUTION}/{asset.hls_master_key}"
+        assert f"/api/learn/media/{asset.upload_token}/hls/master.m3u8" in response.json()["url"]
 
     def test_a_replacement_that_failed_keeps_the_old_version_playing(self, learner, lesson_video, distribution):
         _, asset = lesson_video
@@ -388,7 +523,7 @@ class TestADeploymentWithoutADistribution:
 
         assert response.status_code == 200
         assert response.json()["playbackType"] == "hls"
-        assert response.json()["url"].startswith(f"https://{DISTRIBUTION}/")
+        assert response.json()["url"].startswith("https://api.1theory.test/api/")
 
     def test_a_developer_machine_still_gets_the_bucket_url(self, learner, lesson_video, settings):
         settings.VIDEO_ALLOW_UNSIGNED_PLAYBACK = True
@@ -462,7 +597,8 @@ class TestWhatIsAdvertisedIsWhatIsServed:
 
         body = learner.get(playback_url(asset.upload_token)).json()
 
-        assert body["url"] == f"https://{DISTRIBUTION}/{replacement}/master.m3u8"
+        assert body["url"] == media_processing.playlist_url_for(asset, name="master.m3u8", media_pass=the_pass(body))
+        assert str(asset.upload_token) in body["url"]
 
     def test_an_unsubscribed_learner_is_still_refused_during_reprocessing(self, api, lesson_video, distribution):
         from apps.accounts.models import User
@@ -560,7 +696,7 @@ class TestTheLessonPayload:
         def refuse(**kwargs):
             raise AssertionError("A listing must not sign playback")
 
-        monkeypatch.setattr(cloudfront, "signed_cookies", refuse)
+        monkeypatch.setattr(cloudfront, "signed_auth", refuse)
         monkeypatch.setattr(cloudfront, "signed_url", refuse)
 
         assert learner.get(lesson_url(content.subchapter.slug)).status_code == 200
@@ -662,26 +798,20 @@ class TestTheSegmentKeyEndpoint:
         assert learner.get(key_url(asset.upload_token)).status_code == 404
 
 
-class TestTheSafariCookie:
-    def test_playback_hands_out_a_pass_for_the_key(self, learner, encrypted_lesson, distribution):
+class TestThePassAPlayerCarriesInAUrl:
+    def test_the_master_playlist_url_carries_a_pass(self, learner, encrypted_lesson, distribution):
         _, asset = encrypted_lesson
 
-        response = learner.get(playback_url(asset.upload_token))
+        body = learner.get(playback_url(asset.upload_token)).json()
 
-        assert response.status_code == 200
-        cookie = response.cookies[key_auth.COOKIE_NAME]
-        assert cookie["httponly"]
-        assert cookie["secure"]
-        assert cookie["samesite"] == "None"
-        assert cookie["domain"] == ".1theory.test"
+        assert key_auth.PASS_PARAM in parse_qs(urlsplit(body["url"]).query)
+        assert not learner.cookies
 
     def test_the_pass_alone_fetches_the_key_without_a_token(self, api, learner, encrypted_lesson, distribution):
         _, asset = encrypted_lesson
-        learner.get(playback_url(asset.upload_token))
-        pass_value = learner.cookies[key_auth.COOKIE_NAME].value
+        body = learner.get(playback_url(asset.upload_token)).json()
 
-        api.cookies[key_auth.COOKIE_NAME] = pass_value
-        response = api.get(key_url(asset.upload_token))
+        response = APIClient().get(f"{key_url(asset.upload_token)}?{key_auth.PASS_PARAM}={the_pass(body)}")
 
         assert response.status_code == 200
         assert response.content == KEY
@@ -689,33 +819,55 @@ class TestTheSafariCookie:
     def test_a_forged_pass_is_refused(self, api, encrypted_lesson):
         _, asset = encrypted_lesson
 
-        api.cookies[key_auth.COOKIE_NAME] = "not-a-real-signature"
-        response = api.get(key_url(asset.upload_token))
+        response = api.get(f"{key_url(asset.upload_token)}?{key_auth.PASS_PARAM}=not-a-real-signature")
 
         assert response.status_code == 401
+        assert KEY not in response.content
 
-    def test_an_expired_pass_is_refused(self, student):
-        token = key_auth.issue(learner=student())
+    def test_an_expired_pass_is_refused(self, student, lesson_video):
+        _, asset = lesson_video
+        token = a_pass(student(), asset)
 
         assert key_auth.holder_of(token, max_age_seconds=-1) is None
 
+    def test_a_pass_whose_own_deadline_has_passed_is_refused(self, student, lesson_video):
+        _, asset = lesson_video
+        token = a_pass(student(), asset, lasting=timedelta(seconds=-1))
+
+        assert key_auth.holder_of(token, max_age_seconds=3600) is None
+
+    def test_a_pass_says_which_video_it_is_for(self, student, lesson_video):
+        _, asset = lesson_video
+        held = key_auth.holder_of(a_pass(student(), asset), max_age_seconds=60)
+
+        assert held is not None
+        _, scope = held
+        assert scope.media_id == str(asset.upload_token)
+
     def test_the_pass_still_does_not_let_them_watch_something_else(self, api, learner, encrypted_lesson, distribution):
         _, asset = encrypted_lesson
-        learner.get(playback_url(asset.upload_token))
-        pass_value = learner.cookies[key_auth.COOKIE_NAME].value
+        body = learner.get(playback_url(asset.upload_token)).json()
         other = ready_video("Something they never bought")
         MediaAsset.objects.filter(pk=other.pk).update(hls_key=KEY)
 
-        api.cookies[key_auth.COOKIE_NAME] = pass_value
-        response = api.get(key_url(other.upload_token))
+        response = APIClient().get(f"{key_url(other.upload_token)}?{key_auth.PASS_PARAM}={the_pass(body)}")
 
-        assert response.status_code in (402, 403)
+        assert response.status_code == 403
         assert KEY not in response.content
 
-    def test_no_pass_is_set_when_there_is_no_distribution(self, learner, encrypted_lesson):
+    def test_a_bearer_token_still_fetches_the_key_for_the_web_player(self, learner, encrypted_lesson, distribution):
         _, asset = encrypted_lesson
 
-        response = learner.get(playback_url(asset.upload_token))
+        response = learner.get(key_url(asset.upload_token))
 
         assert response.status_code == 200
-        assert key_auth.COOKIE_NAME not in response.cookies
+        assert response.content == KEY
+
+    def test_no_pass_is_handed_out_when_there_is_no_distribution(self, learner, encrypted_lesson):
+        _, asset = encrypted_lesson
+
+        body = learner.get(playback_url(asset.upload_token)).json()
+
+        assert body["playbackType"] == "progressive"
+        assert key_auth.PASS_PARAM not in parse_qs(urlsplit(body["url"]).query)
+        assert not learner.cookies
