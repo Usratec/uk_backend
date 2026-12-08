@@ -3,10 +3,10 @@ import logging
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
-from django.db import models
+from django.db import models, transaction
 
 logger = logging.getLogger(__name__)
-SEMANTIC_VERSION_PATTERN = r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\Z"
+SEMANTIC_VERSION_PATTERN = r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z"
 
 validate_semantic_version = RegexValidator(
     regex=SEMANTIC_VERSION_PATTERN,
@@ -156,6 +156,10 @@ def _remember_versions(key: str, versions: dict[str, str]) -> None:
 
 
 def _forget_versions(platform: str) -> None:
+    transaction.on_commit(lambda: _forget_versions_now(platform))
+
+
+def _forget_versions_now(platform: str) -> None:
     try:
         cache.delete(app_version_cache_key(platform))
     except Exception:

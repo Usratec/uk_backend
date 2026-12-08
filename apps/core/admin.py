@@ -1,5 +1,4 @@
 from django.contrib import admin
-from django.db.models import QuerySet
 from django.http import HttpRequest
 from django.utils.safestring import SafeString
 
@@ -28,9 +27,8 @@ class AppVersionAdmin(admin.ModelAdmin):
             return False
         return AppVersion.objects.count() < len(AppPlatform.values)
 
-    def delete_queryset(self, request: HttpRequest, queryset: QuerySet) -> None:
-        for version in queryset:
-            version.delete()
+    def has_delete_permission(self, request: HttpRequest, obj: AppVersion | None = None) -> bool:
+        return False
 
 
 @admin.register(AuditEvent)
