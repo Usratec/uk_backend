@@ -77,6 +77,7 @@ def refresh_tokens(raw_refresh: str) -> dict[str, str]:
     deadline = time.monotonic() + ROTATION_WAIT_BUDGET
     remembered = _remembered_pair(key, deadline)
     if remembered is not None:
+        logger.info("Replayed the pair from a recent rotation for user %s", user.pk)
         return remembered
 
     old_token.verify_not_blacklisted()
@@ -85,11 +86,16 @@ def refresh_tokens(raw_refresh: str) -> dict[str, str]:
         remembered = _remembered_pair(key, deadline)
         if remembered is None:
             raise TokenError("This refresh token is already being rotated.")
+        logger.info("Replayed the pair from a concurrent rotation for user %s", user.pk)
         return remembered
 
-    old_token.blacklist()
-    remember_me = bool(old_token.get(REMEMBER_ME_CLAIM, True))
-    pair = issue_tokens(user, remember_me, record_sign_in=False)
+    try:
+        old_token.blacklist()
+        remember_me = bool(old_token.get(REMEMBER_ME_CLAIM, True))
+        pair = issue_tokens(user, remember_me, record_sign_in=False)
+    except Exception:
+        _release_claim(key)
+        raise
     _remember_pair(key, pair)
     return pair
 
@@ -173,6 +179,13 @@ def _claim_rotation_in_database(old_token: "_RotationCandidate") -> bool:
     except IntegrityError:
         return False
     return True
+
+
+def _release_claim(key: str) -> None:
+    try:
+        cache.delete(key)
+    except Exception:
+        logger.exception("Could not release a refresh rotation claim, retries will 401 until it expires")
 
 
 def _remember_pair(key: str, pair: dict[str, str]) -> None:

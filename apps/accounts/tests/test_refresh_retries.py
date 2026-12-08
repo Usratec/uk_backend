@@ -1,4 +1,5 @@
 import json
+import logging
 import threading
 import time
 from datetime import timedelta
@@ -131,6 +132,18 @@ class TestARetryInsideTheGracePeriod:
         assert retry.data["refresh"] == first.data["refresh"]
         issued = RefreshToken(retry.data["refresh"], verify=False)
         assert timedelta(seconds=issued["exp"] - issued["iat"]) == timedelta(days=30)
+
+    def test_a_replay_is_logged_without_naming_the_token(self, api, user, caplog):
+        original = login(api, user)["refresh"]
+        issued = refresh(api, original).data
+
+        with caplog.at_level(logging.INFO, logger="apps.accounts.services"):
+            refresh(api, original)
+
+        assert f"user {user.pk}" in caplog.text
+        assert original not in caplog.text
+        assert issued["refresh"] not in caplog.text
+        assert issued["access"] not in caplog.text
 
     def test_a_disabled_account_is_still_refused(self, api, user):
         original = login(api, user)["refresh"]
@@ -306,12 +319,34 @@ class TestWhenTheCacheFails:
 
         assert refresh(api, original).status_code == 401
 
-    def test_an_abandoned_rotation_does_not_wedge_the_token(self, api, user, monkeypatch):
+    def test_a_marker_left_by_a_killed_worker_is_refused_until_it_expires(self, api, user, monkeypatch):
         original = login(api, user)["refresh"]
         cache.set(services._replay_key(original), services.ROTATION_IN_PROGRESS, 30)
         monkeypatch.setattr(services, "ROTATION_WAIT_BUDGET", 0.05)
 
         assert refresh(api, original).status_code == 401
+
+    def test_a_rotation_that_fails_releases_its_claim_so_the_retry_still_works(self, api, user, monkeypatch):
+        original = login(api, user)["refresh"]
+        real_get_or_create = BlacklistedToken.objects.get_or_create
+        failed: list[bool] = []
+
+        def fail_once(*args, **kwargs):
+            if not failed:
+                failed.append(True)
+                raise OperationalError("connection lost")
+            return real_get_or_create(*args, **kwargs)
+
+        monkeypatch.setattr(BlacklistedToken.objects, "get_or_create", fail_once)
+        monkeypatch.setattr(services, "ROTATION_WAIT_BUDGET", 0.05)
+        with pytest.raises(OperationalError):
+            refresh(api, original)
+
+        retry = refresh(api, original)
+
+        assert retry.status_code == 200
+        assert is_blacklisted(original)
+        assert OutstandingToken.objects.filter(user=user).count() == 2
 
     def test_waiting_past_the_budget_refuses_rather_than_rotating_a_second_time(self, api, user, monkeypatch):
         original = login(api, user)["refresh"]
