@@ -3,13 +3,20 @@
 Views parse input and choose a status code; everything that decides what *happens* lives here.
 """
 
+import base64
+import hashlib
+import json
 import logging
+import time
 from collections.abc import Sequence
 from datetime import timedelta
 
+from cryptography.fernet import Fernet, InvalidToken
+from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -61,14 +68,147 @@ def refresh_tokens(raw_refresh: str) -> dict[str, str]:
     Raises ``TokenError`` when the token is invalid, expired, already used or belongs to a
     disabled account.
     """
-    old_token = RefreshToken(raw_refresh)  # type: ignore[arg-type]  # takes the encoded string
+    old_token = _RotationCandidate(raw_refresh)  # type: ignore[arg-type]  # takes the encoded string
     user = User.objects.filter(pk=old_token["user_id"]).first()
     if user is None or not user.is_active:
         raise TokenError("Account is no longer active.")
 
-    old_token.blacklist()
-    remember_me = bool(old_token.get(REMEMBER_ME_CLAIM, True))
-    return issue_tokens(user, remember_me, record_sign_in=False)
+    key = _replay_key(raw_refresh)
+    deadline = time.monotonic() + ROTATION_WAIT_BUDGET
+    remembered = _remembered_pair(key, deadline)
+    if remembered is not None:
+        logger.info("Replayed the pair from a recent rotation for user %s", user.pk)
+        return remembered
+
+    old_token.verify_not_blacklisted()
+
+    if not _claim_rotation(key, old_token):
+        remembered = _remembered_pair(key, deadline)
+        if remembered is None:
+            raise TokenError("This refresh token is already being rotated.")
+        logger.info("Replayed the pair from a concurrent rotation for user %s", user.pk)
+        return remembered
+
+    try:
+        old_token.blacklist()
+        remember_me = bool(old_token.get(REMEMBER_ME_CLAIM, True))
+        pair = issue_tokens(user, remember_me, record_sign_in=False)
+    except Exception:
+        _release_claim(key)
+        raise
+    _remember_pair(key, pair)
+    return pair
+
+
+REPLAY_KEY_SALT = "apps.accounts.services.refresh_replay"
+
+ROTATION_IN_PROGRESS = "rotating"
+
+ROTATION_WAIT_BUDGET = 0.5
+ROTATION_POLL_INTERVAL = 0.02
+
+
+class _RotationCandidate(RefreshToken):
+    def check_blacklist(self) -> None:
+        return None
+
+    def verify_not_blacklisted(self) -> None:
+        super().check_blacklist()
+
+
+def _grace_period() -> int:
+    return int(settings.REFRESH_REPLAY_GRACE_SECONDS)
+
+
+def _replay_key(raw_refresh: str) -> str:
+    digest = salted_hmac(REPLAY_KEY_SALT, raw_refresh, secret=settings.SECRET_KEY, algorithm="sha256")
+    return f"refresh_replay:{digest.hexdigest()}"
+
+
+def _cipher() -> Fernet:
+    key = hashlib.sha256(f"{REPLAY_KEY_SALT}:{settings.SECRET_KEY}".encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def _remembered_pair(key: str, deadline: float) -> dict[str, str] | None:
+    while True:
+        try:
+            stored = cache.get(key)
+        except Exception:
+            logger.exception("Could not read the refresh replay cache")
+            return None
+
+        if stored is None:
+            return None
+        if stored != ROTATION_IN_PROGRESS:
+            return _if_still_live(_unseal(stored))
+        if time.monotonic() >= deadline:
+            logger.warning("Gave up waiting for a refresh rotation to finish")
+            return None
+        time.sleep(ROTATION_POLL_INTERVAL)
+
+
+def _if_still_live(pair: dict[str, str] | None) -> dict[str, str] | None:
+    if pair is None:
+        return None
+    try:
+        issued = _RotationCandidate(pair["refresh"])  # type: ignore[arg-type]  # takes the encoded string
+        issued.verify_not_blacklisted()
+    except TokenError:
+        logger.info("Refusing to replay a refresh pair whose session has since been revoked")
+        return None
+    return pair
+
+
+def _claim_rotation(key: str, old_token: "_RotationCandidate") -> bool:
+    try:
+        return bool(cache.add(key, ROTATION_IN_PROGRESS, _grace_period()))
+    except Exception:
+        logger.exception("Could not claim a refresh rotation in the cache, claiming in the database")
+        return _claim_rotation_in_database(old_token)
+
+
+def _claim_rotation_in_database(old_token: "_RotationCandidate") -> bool:
+    old_token.outstand()
+    outstanding = OutstandingToken.objects.filter(jti=old_token["jti"]).first()
+    if outstanding is None:
+        return True
+    try:
+        with transaction.atomic():
+            BlacklistedToken.objects.create(token=outstanding)
+    except IntegrityError:
+        return False
+    return True
+
+
+def _release_claim(key: str) -> None:
+    try:
+        cache.delete(key)
+    except Exception:
+        logger.exception("Could not release a refresh rotation claim, retries will 401 until it expires")
+
+
+def _remember_pair(key: str, pair: dict[str, str]) -> None:
+    try:
+        cache.set(key, _seal(pair), _grace_period())
+    except Exception:
+        logger.exception("Could not record a rotated token pair, a retry of this refresh will 401")
+
+
+def _seal(pair: dict[str, str]) -> str:
+    return _cipher().encrypt(json.dumps(pair).encode()).decode()
+
+
+def _unseal(sealed: str) -> dict[str, str] | None:
+    try:
+        pair = json.loads(_cipher().decrypt(sealed.encode(), ttl=_grace_period()))
+    except (InvalidToken, TypeError, ValueError, AttributeError):
+        logger.warning("Discarding an unreadable refresh replay entry")
+        return None
+    if not isinstance(pair, dict) or set(pair) != {"access", "refresh"}:
+        logger.warning("Discarding a refresh replay entry that is not a token pair")
+        return None
+    return {"access": str(pair["access"]), "refresh": str(pair["refresh"])}
 
 
 def blacklist_refresh_token(raw_refresh: str | None) -> None:

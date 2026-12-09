@@ -39,6 +39,12 @@ urlpatterns = [
         media_views.MediaPlaybackView.as_view(),
         name="learn-media-playback",
     ),
+    # Where the player goes next: `master.m3u8`, and then the variant playlists it names.
+    path(
+        "learn/media/<uuid:media_id>/hls/<path:name>",
+        media_views.MediaPlaylistView.as_view(),
+        name="learn-media-playlist",
+    ),
     # The frontend's own words: a chapter is a "topic" and a subchapter is a "lesson".
     path("learn/topics/", api.TopicListView.as_view(), name="learn-topics"),
     path("learn/lessons/<slug:slug>/", api.LessonDetailView.as_view(), name="learn-lesson"),

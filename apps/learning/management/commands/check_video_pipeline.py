@@ -1,6 +1,6 @@
-import re
 import shutil
 import tempfile
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
@@ -8,17 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from apps.integrations import cloudfront, s3_client
 from apps.learning import transcode
 
-DOMAIN = re.compile(r"^\.?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$", re.IGNORECASE)
-
-
-def _is_domain(value: str) -> bool:
-    return bool(DOMAIN.match(value))
-
-
-def _covers(cookie_domain: str, host: str) -> bool:
-    parent = cookie_domain.lstrip(".").lower()
-    host = host.strip().lower()
-    return host == parent or host.endswith(f".{parent}")
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]")  # noqa: S104 - hosts to warn about, not to bind
 
 
 class Command(BaseCommand):
@@ -145,37 +135,38 @@ class Command(BaseCommand):
             return
 
         try:
-            cloudfront.signed_cookies(key_prefix=settings.VIDEO_HLS_PREFIX, expires_at=2000000000)
+            cloudfront.signed_auth(key_prefix=settings.VIDEO_HLS_PREFIX, expires_at=2000000000)
         except cloudfront.CloudFrontError as error:
             problems.append(f"the CloudFront signing key cannot be used: {error}")
             return
 
         notes.append(
             f"cloudfront:    {settings.CLOUDFRONT_DOMAIN}, key {settings.CLOUDFRONT_KEY_PAIR_ID}, "
-            f"cookies on {settings.CLOUDFRONT_COOKIE_DOMAIN or '(no domain set)'}"
+            f"signed URLs valid for {settings.CLOUDFRONT_SIGNED_TTL_SECONDS}s"
         )
-        self._report_cookie_domain(problems)
+        self._report_playback_host(problems, notes)
 
-    def _report_cookie_domain(self, problems: list[str]) -> None:
-        domain = settings.CLOUDFRONT_COOKIE_DOMAIN.strip()
-        if not domain:
+    def _report_playback_host(self, problems: list[str], notes: list[str]) -> None:
+        host = urlsplit(settings.BACKEND_BASE_URL)
+        notes.append(f"playback host: {settings.BACKEND_BASE_URL}")
+
+        if not host.hostname:
             problems.append(
-                "CLOUDFRONT_COOKIE_DOMAIN is empty while a distribution is configured. The playback "
-                f"cookies would be scoped to this API's own host and never sent to "
-                f"{settings.CLOUDFRONT_DOMAIN}, so every stream would be refused. Set it to a parent "
-                "domain of both hosts, for example .example.com"
+                "BACKEND_BASE_URL is not an absolute URL, so the playlists this API serves would "
+                "point nowhere a player can reach. Set it to this API's own public URL."
             )
             return
 
-        if not _is_domain(domain):
+        if host.hostname in LOCAL_HOSTS:
             problems.append(
-                f"CLOUDFRONT_COOKIE_DOMAIN is {domain!r}, which is not a domain. It takes a bare "
-                "domain, optionally with a leading dot — no scheme, port or path."
+                f"BACKEND_BASE_URL is {settings.BACKEND_BASE_URL}, which is this container "
+                "itself. Every playlist and encryption key URL would be written with that host "
+                "and no device could fetch it. Set it to this API's own public URL."
             )
             return
 
-        if not _covers(domain, settings.CLOUDFRONT_DOMAIN):
+        if host.scheme != "https":
             problems.append(
-                f"CLOUDFRONT_COOKIE_DOMAIN is {domain!r}, which {settings.CLOUDFRONT_DOMAIN} is not "
-                "under, so the browser would never send the playback cookies to the distribution."
+                f"BACKEND_BASE_URL is {settings.BACKEND_BASE_URL}, which is not HTTPS. A player "
+                "fetching an HTTPS playlist will refuse its insecure child URLs."
             )

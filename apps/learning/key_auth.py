@@ -1,51 +1,94 @@
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
 from django.conf import settings
 from django.core import signing
+from django.utils import timezone
 from drf_spectacular.extensions import OpenApiAuthenticationExtension
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.request import Request
 
 from apps.accounts.models import User
 
-COOKIE_NAME = "media_key_pass"
+PASS_PARAM = "pass"  # noqa: S105 - the name of a query parameter, not a secret in itself
 
 SALT = "apps.learning.key_auth"
 
 
-def issue(*, user) -> str:
-    return signing.dumps({"user": user.pk}, salt=SALT, compress=True)
+@dataclass(frozen=True)
+class MediaPass:
+    media_id: str
+    expires_at: datetime
+    token: str
 
 
-def holder_of(token: str, *, max_age_seconds: int) -> User | None:
+def issue(*, user, asset, expires_at: datetime) -> str:
+    return signing.dumps(
+        {"user": user.pk, "media": str(asset.upload_token), "exp": int(expires_at.timestamp())},
+        salt=SALT,
+        compress=True,
+    )
+
+
+def holder_of(token: str, *, max_age_seconds: int) -> tuple[User, MediaPass] | None:
     try:
         payload = signing.loads(token, salt=SALT, max_age=max_age_seconds)
     except signing.BadSignature:
         return None
-    return User.objects.filter(pk=payload.get("user"), is_active=True).first()
+    if not isinstance(payload, dict):
+        return None
+
+    holder = payload.get("user")
+    media_id = str(payload.get("media") or "")
+    deadline = payload.get("exp")
+    if not isinstance(holder, int) or not media_id or not isinstance(deadline, int):
+        return None
+
+    expires_at = datetime.fromtimestamp(deadline, tz=UTC)
+    if expires_at <= timezone.now():
+        return None
+
+    user = User.objects.filter(pk=holder, is_active=True).first()
+    if user is None:
+        return None
+    return user, MediaPass(media_id=media_id, expires_at=expires_at, token=token)
 
 
-class MediaKeyCookieAuthentication(BaseAuthentication):
+def pass_of(auth) -> MediaPass | None:
+    return auth if isinstance(auth, MediaPass) else None
+
+
+def covers(auth, asset) -> bool:
+    if not isinstance(auth, MediaPass):
+        return True
+    return auth.media_id == str(asset.upload_token)
+
+
+class MediaPassAuthentication(BaseAuthentication):
     def authenticate(self, request: Request):
-        token = request.COOKIES.get(COOKIE_NAME)
+        token = request.query_params.get(PASS_PARAM)
         if not token:
             return None
 
-        user = holder_of(token, max_age_seconds=settings.CLOUDFRONT_SIGNED_TTL_SECONDS)
-        if user is None:
+        held = holder_of(token, max_age_seconds=settings.CLOUDFRONT_SIGNED_TTL_SECONDS)
+        if held is None:
             return None
-        return (user, None)
+        return held
 
 
-class MediaKeyCookieScheme(OpenApiAuthenticationExtension):
-    target_class = "apps.learning.key_auth.MediaKeyCookieAuthentication"
-    name = "mediaKeyPass"
+class MediaPassScheme(OpenApiAuthenticationExtension):
+    target_class = "apps.learning.key_auth.MediaPassAuthentication"
+    name = "mediaPass"
 
     def get_security_definition(self, auto_schema) -> dict:
         return {
             "type": "apiKey",
-            "in": "cookie",
-            "name": COOKIE_NAME,
+            "in": "query",
+            "name": PASS_PARAM,
             "description": (
-                "Set by the playback endpoint and sent by players that cannot set an "
-                "Authorization header. Accepted for segment-key requests only."
+                "Issued by the playback endpoint and written into the playlists it serves, for "
+                "players that cannot set an Authorization header on the URLs they follow. "
+                "Accepted for playlist and segment-key requests only, and only for the one video "
+                "it was issued for."
             ),
         }

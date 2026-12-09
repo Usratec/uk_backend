@@ -51,6 +51,7 @@ container start, so scaling out can't run them concurrently.
 | Area | Paths |
 |---|---|
 | Health | `GET /api/healthcheck/` |
+| Mobile app version | `GET /api/app/version/` |
 | Authentication | `POST /api/auth/register/`, `login/`, `logout/`, `token/refresh/`, `password/reset/`, `password/reset/confirm/`; `GET /api/auth/email/verify/`, `POST /api/auth/email/verify/resend/` |
 | Google sign-in | `POST /api/auth/google/`, `POST /api/auth/google/link/` |
 | Catalogue | `GET /api/packages/?product_line=course\|mock_tests`, `GET /api/packages/<slug>/` |
@@ -684,9 +685,55 @@ it into an HLS ladder with ffmpeg. Playback is authorized per learner and served
 Each run produces two things under one run-scoped prefix: the adaptive ladder (`master.m3u8` plus a
 360p/720p/1080p variant per rung the source is big enough for) and a single `video.mp4` written with
 `-movflags +faststart`, so its `moov` atom is at the front and a player can start before the file
-has finished downloading. `GET /api/learn/media/<id>/playback/` returns the manifest as `url` and
-that file as `mp4Url`; the signed cookies on that response cover the whole prefix, so they cover
-both.
+has finished downloading. `GET /api/learn/media/<id>/playback/` returns the master playlist as
+`url` and that file as `mp4Url`, both authorized for the whole of that video's folder and nothing
+else.
+
+#### How playback is authorized
+
+**CloudFront signed URLs, not signed cookies.** The playback response sets no cookie at all. A
+custom policy is signed over `https://<media host>/learning/video-hls/<media id>/*` and comes back
+as three query parameters — `Policy`, `Signature`, `Key-Pair-Id` — which authorize every file of
+that one video until `expiresAt` (`CLOUDFRONT_SIGNED_TTL_SECONDS`, four hours by default; it has
+to outlast the longest video, because a native player resolves a playlist once and then plays to
+the end on the URLs it found there).
+
+The reason is iOS. The cookies were set on the API's domain and were third-party to the media
+host, so native playback in the Capacitor app discarded them and every segment came back 403.
+Nothing in the chain depends on a cookie, a WebView cookie store or a request header now.
+
+A player cannot be relied on to carry a playlist URL's query string over to the URLs inside that
+playlist — a relative URI is resolved against the URL without its query, which is exactly why
+signing only `master.m3u8` is not enough. So the playlists are not served from the bucket as they
+sit there:
+
+```
+GET /api/learn/media/<id>/playback/      → url: https://api…/api/learn/media/<id>/hls/master.m3u8?pass=…
+GET …/hls/master.m3u8?pass=…             → 720p/index.m3u8  becomes
+                                           https://api…/api/learn/media/<id>/hls/720p/index.m3u8?pass=…
+GET …/hls/720p/index.m3u8?pass=…         → segment_00000.ts becomes
+                                           https://media…/learning/video-hls/<id>/<run>/720p/segment_00000.ts?Policy=…&Signature=…&Key-Pair-Id=…
+                                           and the #EXT-X-KEY URI becomes
+                                           https://api…/api/learn/media/<id>/key/?pass=…
+```
+
+The playlists come from this API so that each URI in them can be rewritten into an absolute URL
+carrying its own authorization; the segments, which are the bulk of the traffic, go straight to
+CloudFront as before. Only URIs are rewritten — every bandwidth, codec, duration and IV ffmpeg
+wrote is passed through — and a URI that is not a plain relative path inside the video's own
+folder is refused rather than signed.
+
+`pass` is a short-lived Django-signed token issued to one learner for one video, for the requests
+a native player makes on its own and cannot put a bearer token on. It authenticates only: whether
+that learner may still watch that video is decided by `may_watch` on every single request, out of
+the same Redis-cached answer playback uses, so a refund takes effect within the minute. A bearer
+token works on these endpoints too, which is what the web player uses.
+
+The authorization is a bearer credential: anyone holding an unexpired URL can fetch what its
+policy covers until it expires. It is scoped to one video's folder, it is `private, no-store` all
+the way back, and nothing logs a whole signed URL or a signature. Because the pass travels in a
+query string, the access log is configured to record the path without it; anything proxying the API
+has to be checked for the same thing.
 
 **The frame rate is never changed.** A hazard clip's hazard windows are counted in frames, so the
 pipeline encodes every output at exactly the rate the source arrived at — `fps=30000/1001` stays
@@ -709,12 +756,13 @@ CloudFront — the encoder writes the key to a directory outside the one that ge
 playlist points at this API:
 
 ```
-#EXT-X-KEY:METHOD=AES-128,URI="https://api.example.com/api/learn/media/<id>/key/"
+#EXT-X-KEY:METHOD=AES-128,URI="https://api.example.com/api/learn/media/<id>/key/?pass=..."
 ```
 
 `GET /api/learn/media/<id>/key/` answers with the raw 16 bytes as `application/octet-stream` and
 `Cache-Control: private, no-store`, for a signed-in learner who may watch *that* video — the same
-check playback uses — and 401/403 otherwise.
+check playback uses — and 401/403 otherwise. It is reached with a bearer token or with the `pass`
+written into the playlist; a pass issued for one video is refused for another's key.
 
 Be clear about what this buys: it stops casual copying, not a determined ripper. Anyone allowed to
 watch can read the key out of their own browser. It is not DRM and should not be described as such.

@@ -33,9 +33,11 @@ existing task role and receives a supplementary policy for those prefixes.
 4. Use subnets/security groups with DB and Redis access. Private subnets need
    routes/endpoints for ECR, logs, Secrets Manager and S3. IAM alone does not
    establish network access. Workers have no public inbound ports or load balancer.
-5. Select an environment-specific media host beneath the API's parent domain,
-   and an ACM certificate covering it in **us-east-1**. The Route 53 zone must be
-   the authoritative public zone. `CookieDomain` must cover API and media hosts.
+5. Select an environment-specific media host and an ACM certificate covering it
+   in **us-east-1**. The Route 53 zone must be the authoritative public zone. The
+   media host no longer has to share a parent domain with the API: playback is
+   authorized by signed URLs, so there is no cookie that has to reach both, and
+   there is no `CookieDomain` parameter any more.
    Use exact HTTPS staff and learner origins in `AllowedOrigins`, and add the two
    Capacitor app origins, `capacitor://localhost` (iOS) and `https://localhost`
    (Android), so the player in the app may fetch the manifests and segments. The
@@ -44,7 +46,17 @@ existing task role and receives a supplementary policy for those prefixes.
    been reported to reject origins that are not ordinary HTTPS URLs: if the change
    set fails on `capacitor://localhost`, keep it out of `AllowedOrigins` and add a
    viewer-response CloudFront Function that echoes an allow-listed `Origin`
-   together with `Access-Control-Allow-Credentials: true` and `Vary: Origin`.
+   together with `Vary: Origin`. Credentials stay allowed, although no request to
+   the distribution carries a cookie any more: the stack is updated before the web
+   service, and a browser blocks the entire response when a player still asks for
+   credentials and the answer refuses them. Withdrawing that permission is a later,
+   separate change, once no deployed backend reports `withCredentials: true` and the
+   storefront no longer sends credentials with manifest or segment requests.
+   The distribution keeps `Origin` in its cache key, because the response headers
+   policy echoes the requesting origin and a cached answer for one origin must
+   never be served to another. The signature parameters are deliberately **out**
+   of the cache key: CloudFront validates them before the cache is consulted, so
+   one cached segment still serves every learner who holds a valid signature.
 6. Create an RSA-2048 key pair. Put only the private PEM in Secrets Manager;
    pass only its public PEM as `SigningPublicKey`. Keep the pair stable across
    deploys. Do not put the private PEM in parameters, source, logs or outputs.
@@ -120,8 +132,7 @@ python scripts/configure_video_web.py \
   --input /absolute/private/current-web.json \
   --container CURRENT_WEB_CONTAINER \
   --stack-outputs /absolute/private/video-stack-outputs.json \
-  --region eu-west-2 --cookie-domain .dev.1theory.co.uk \
-  --api-host dev.1theory.co.uk \
+  --region eu-west-2 --api-host dev.1theory.co.uk \
   --image ECR_REPOSITORY@sha256:DIGEST \
   --output /absolute/private/video-web.json
 ```
@@ -131,6 +142,13 @@ stack. Use the actual shared parent domain; the example is not a confirmed DNS
 choice. Register the output via `--cli-input-json file://...` without printing it.
 Jenkins needs scoped CloudFormation/ECS/ECR permissions and `iam:PassRole` for
 these task roles; its build logs must never dump task environments or secrets.
+Among the CloudFormation permissions it needs `cloudformation:GetTemplateSummary`:
+the release asks CloudFormation which parameters the template being released
+declares, and sends only those. A stack bootstrapped earlier still carries
+parameters the template has since dropped, `CookieDomain` among them, and
+sending one is a `ValidationError` — raised at the stack update, which is the
+last step, with the migration already applied. If the permission is missing,
+the read-only preview stage fails and nothing is changed.
 This repository does not contain the live Jenkins job definition; that job must
 call the stack rollout as well as the existing web rollout.
 
@@ -138,8 +156,17 @@ call the stack rollout as well as the existing web rollout.
 
 Run CI (including real FFmpeg tests) before deploying. In AWS, validate a small
 staff upload, multipart ETags, queued → processing → ready, all rendition
-playlists/segments, signed-cookie playback, denied expired/missing cookies,
-denied direct S3/CloudFront source access, and an existing legacy video/image.
+playlists/segments, signed-URL playback, a refused unsigned segment request, a
+refused expired signature, a signature for one video refused on another's
+folder, denied direct S3/CloudFront source access, and an existing legacy
+video/image.
+
+**An already-deployed distribution needs updating, not just the backend.** The
+cache behaviour moves from legacy `ForwardedValues` to a managed cache policy
+with `Origin` in the key, and the response headers policy stops allowing
+credentials. Deploy the stack change before the backend that stops setting
+cookies, or deploy them together; a distribution left on the old behaviour still
+serves signed URLs, but can return one origin's CORS answer to another.
 Check actual Redis queue consumers: ordinary jobs on `celery`, only video worker
 on `video`. Kill a test encode and verify beat requeues it. Restart the broker in
 a controlled test and verify queued jobs remain. Browser/device HLS playback and
