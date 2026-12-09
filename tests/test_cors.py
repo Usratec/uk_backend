@@ -2,7 +2,10 @@ import pytest
 from django.conf import settings
 from django.urls import reverse
 
+from apps.accounts import guest_services
+
 FAQ_URL = reverse("faq-list")
+TRIAL_URL = reverse("learn-trial")
 CONTACT_URL = reverse("contact-create")
 
 IOS_ORIGIN = "capacitor://localhost"
@@ -44,11 +47,22 @@ class TestMobileOrigins:
 
         assert method in [entry.strip() for entry in allowed.split(",")]
 
-    @pytest.mark.parametrize("header", ["authorization", "content-type"])
+    @pytest.mark.parametrize("header", ["authorization", "content-type", "x-guest-token"])
     def test_the_headers_the_app_sends_are_allowed(self, client, origin, header):
         allowed = preflight(client, origin).headers["Access-Control-Allow-Headers"]
 
         assert header in [entry.strip().lower() for entry in allowed.split(",")]
+
+    def test_a_guest_trial_request_may_send_its_session_token(self, client, origin):
+        response = client.options(
+            TRIAL_URL,
+            HTTP_ORIGIN=origin,
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD="GET",
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS=guest_services.HEADER.lower(),
+        )
+
+        allowed = [entry.strip().lower() for entry in response.headers["Access-Control-Allow-Headers"].split(",")]
+        assert guest_services.HEADER.lower() in allowed
 
     def test_retry_after_is_exposed_to_the_app(self, client, origin):
         exposed = preflight(client, origin).headers["Access-Control-Expose-Headers"]
@@ -83,6 +97,19 @@ class TestRetryAfter:
         assert response.status_code == 429
         assert "Retry-After" in response.headers
         assert "Retry-After" in response.headers["Access-Control-Expose-Headers"]
+
+
+@pytest.mark.django_db
+class TestGuestTrial:
+    def test_the_app_can_carry_a_guest_session_through_a_real_request(self, client):
+        started = client.post(reverse("learn-trial-start"), HTTP_ORIGIN=IOS_ORIGIN)
+        token = started.json()["guestToken"]
+
+        response = client.get(TRIAL_URL, HTTP_ORIGIN=IOS_ORIGIN, HTTP_X_GUEST_TOKEN=token)
+
+        assert response.status_code == 200
+        assert response.headers["Access-Control-Allow-Origin"] == IOS_ORIGIN
+        assert response.json()["status"] == started.json()["status"]
 
 
 class TestOtherOrigins:
