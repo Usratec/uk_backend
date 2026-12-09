@@ -558,7 +558,7 @@ MOBILE_APP_ORIGINS = ["capacitor://localhost", "https://localhost"]
 CORS_ALLOWED_ORIGINS: list[str] = [*env.list("CORS_ALLOWED_ORIGINS", default=[]), *MOBILE_APP_ORIGINS]
 CORS_URLS_REGEX = r"^/api/.*$"
 CORS_ALLOW_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
-CORS_ALLOW_HEADERS = ["authorization", "content-type"]
+CORS_ALLOW_HEADERS = ["authorization", "content-type", "x-guest-token"]
 CORS_EXPOSE_HEADERS = ["Retry-After"]
 # Video playback no longer needs this: it is authorized by the URLs themselves, and the endpoint
 # sets no cookie at all. Left on only because a browser rejects the whole response when a request
