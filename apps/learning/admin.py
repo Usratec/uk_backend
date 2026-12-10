@@ -14,6 +14,8 @@ from typing import cast
 from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
+from django.contrib.admin.views.autocomplete import AutocompleteJsonView
+from django.contrib.admin.widgets import AutocompleteSelect
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import UploadedFile
 from django.http import HttpRequest, HttpResponse
@@ -116,6 +118,12 @@ class ContentForm(forms.ModelForm):
             (value, label) for value, label in ContentType.choices if value in AVAILABLE_CONTENT_TYPES
         ]
 
+    def clean_question(self):
+        question = self.cleaned_data["question"]
+        if question is not None and question.is_deleted and "question" in self.changed_data:
+            raise ValidationError(f"'{question.key}' has been deleted, so it cannot be checked in a lesson.")
+        return question
+
 
 class PublishableAdmin(PermissionRequiredAdminMixin, admin.ModelAdmin):
     """Shared behaviour for anything students only see once it is published.
@@ -201,6 +209,74 @@ class PublishableAdmin(PermissionRequiredAdminMixin, admin.ModelAdmin):
             actions.pop("publish_selected", None)
             actions.pop("unpublish_selected", None)
         return actions
+
+
+class DeletedFilter(admin.SimpleListFilter):
+    title = "show"
+    parameter_name = "deleted"
+    HIDDEN = "no"
+    ONLY = "yes"
+    EVERYTHING = "all"
+
+    def lookups(self, request: HttpRequest, model_admin) -> list[tuple[str, str]]:
+        return [(self.HIDDEN, "Not deleted"), (self.ONLY, "Deleted"), (self.EVERYTHING, "All")]
+
+    def choices(self, changelist):
+        chosen = self.value() or self.HIDDEN
+        for value, label in self.lookup_choices:
+            yield {
+                "selected": chosen == value,
+                "query_string": changelist.get_query_string({self.parameter_name: value}),
+                "display": label,
+            }
+
+    def queryset(self, request: HttpRequest, queryset):
+        if self.value() == self.EVERYTHING:
+            return queryset
+        if self.value() == self.ONLY:
+            return queryset.filter(deleted_at__isnull=False)
+        return queryset.filter(deleted_at__isnull=True)
+
+
+class DeletableAdmin(PublishableAdmin):
+    delete_confirmation_template = "admin/learning/delete_confirmation.html"
+    delete_selected_confirmation_template = "admin/learning/delete_selected_confirmation.html"
+
+    @admin.display(description="Status", ordering="status")
+    def state(self, obj) -> SafeString:
+        if obj.is_deleted:
+            return badge("Deleted", "danger")
+        return super().state(obj)
+
+    def has_change_permission(self, request: HttpRequest, obj=None) -> bool:
+        if obj is not None and obj.is_deleted:
+            return False
+        return super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request: HttpRequest, obj=None) -> bool:
+        if obj is not None and obj.is_deleted:
+            return False
+        return super().has_delete_permission(request, obj)
+
+    def delete_model(self, request: HttpRequest, obj) -> None:
+        self._delete_softly(request, obj)
+
+    def delete_queryset(self, request: HttpRequest, queryset) -> None:
+        for obj in queryset:
+            self._delete_softly(request, obj)
+
+    def _delete_softly(self, request: HttpRequest, obj) -> None:
+        services.delete_content(actor=request.user, instance=obj)
+        for note in self.notes_after_deleting(obj):
+            self.message_user(request, note, level=messages.WARNING)
+
+    def notes_after_deleting(self, obj) -> list[str]:
+        return []
+
+    def get_deleted_objects(self, objs, request: HttpRequest):
+        labels = [str(obj) for obj in objs]
+        counts = {self.opts.verbose_name_plural: len(labels)} if labels else {}
+        return labels, counts, set(), []
 
 
 def _thumbnail(image, width: int) -> SafeString:
@@ -390,8 +466,49 @@ class SubchapterAdmin(PreviewMixin, PublishableAdmin):
         return f"{published} published / {subchapter.content.count()} total"
 
 
+PROMPT_PREVIEW_LENGTH = 70
+
+
+def shortened(prompt: str) -> str:
+    return prompt[:PROMPT_PREVIEW_LENGTH] + ("…" if len(prompt) > PROMPT_PREVIEW_LENGTH else "")
+
+
+def question_label(question: Question) -> str:
+    return f"{shortened(question.prompt)} ({question.key})"
+
+
+class QuestionChoiceField(forms.ModelChoiceField):
+    def label_from_instance(self, obj: Question) -> str:
+        return question_label(obj)
+
+
+QUESTION_PICKER_URL_NAME = "learning_question_picker"
+
+
+class QuestionPickerView(AutocompleteJsonView):
+    def get_queryset(self):
+        return super().get_queryset().filter(deleted_at__isnull=True)
+
+    def serialize_result(self, obj, to_field_name: str) -> dict:
+        return {**super().serialize_result(obj, to_field_name), "text": question_label(obj)}  # type: ignore[misc]
+
+
+class QuestionPicker(AutocompleteSelect):
+    url_name = f"%s:{QUESTION_PICKER_URL_NAME}"
+
+
+class QuestionPickerMixin:
+    admin_site: admin.AdminSite
+
+    def formfield_for_foreignkey(self, db_field, request: HttpRequest, **kwargs):
+        if db_field.name == "question":
+            kwargs["widget"] = QuestionPicker(db_field, self.admin_site)
+            kwargs["form_class"] = QuestionChoiceField
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)  # type: ignore[misc]
+
+
 @admin.register(LearningContent)
-class LearningContentAdmin(PreviewMixin, PublishableAdmin):
+class LearningContentAdmin(QuestionPickerMixin, PreviewMixin, PublishableAdmin):
     form = ContentForm
     list_display = ["title", "subchapter", "chapter", "content_type", "order", "state"]
     list_editable = ["order"]
@@ -530,7 +647,7 @@ class QuestionForm(ImageUploadForm):
 
 
 @admin.register(Question)
-class QuestionAdmin(PreviewMixin, PublishableAdmin):
+class QuestionAdmin(PreviewMixin, DeletableAdmin):
     """The question bank.
 
     One question, used wherever it is needed. Editing it reaches every exam and subchapter that
@@ -538,7 +655,7 @@ class QuestionAdmin(PreviewMixin, PublishableAdmin):
     """
 
     list_display = ["prompt_preview", "key", "chapter", "question_type", "answer_summary", "state"]
-    list_filter = ["status", "question_type", "chapter"]
+    list_filter = [DeletedFilter, "status", "question_type", "chapter"]
     search_fields = ["key", "prompt", "explanation"]
     prepopulated_fields = {"key": ("prompt",)}
     list_select_related = ["chapter"]
@@ -593,9 +710,39 @@ class QuestionAdmin(PreviewMixin, PublishableAdmin):
                 _attach_uploaded_image(request, option_form)
         super().save_formset(request, form, formset, change)
 
+    def get_urls(self) -> list[URLPattern]:
+        picker = path(
+            "picker/",
+            self.admin_site.admin_view(QuestionPickerView.as_view(admin_site=self.admin_site)),
+            name=QUESTION_PICKER_URL_NAME,
+        )
+        return [picker, *super().get_urls()]
+
+    def notes_after_deleting(self, question: Question) -> list[str]:
+        still = services.still_referring_to(question)
+        notes = []
+        if still["unpassable"]:
+            notes.append(
+                f"'{question.key}' was deleted, and these exams could no longer be passed — nothing "
+                f"left to sit, or a pass mark higher than the questions left — so they are off the "
+                f"site until you fix them: {', '.join(still['unpassable'])}. "
+                "Their questions, clips and every sitting of them are untouched."
+            )
+        if still["exams"]:
+            notes.append(
+                f"'{question.key}' was deleted, but these exams still list it, and now ask one "
+                f"question fewer: {', '.join(still['exams'])}. Check their pass marks."
+            )
+        if still["lessons"]:
+            notes.append(
+                f"'{question.key}' was deleted, but these lessons still check it, so there is "
+                f"nothing for a student to answer in them: {', '.join(still['lessons'])}."
+            )
+        return notes
+
     @admin.display(description="Question", ordering="prompt")
     def prompt_preview(self, question: Question) -> str:
-        return question.prompt[:70] + ("…" if len(question.prompt) > 70 else "")
+        return shortened(question.prompt)
 
     @admin.display(description="Answers")
     def answer_summary(self, question: Question) -> str:
@@ -638,8 +785,20 @@ class ExamQuestionInlineFormSet(forms.BaseInlineFormSet):
                 "Leave the pass mark empty only on a paper of hazard clips alone."
             )
 
+        for form in self.forms:
+            self._refuse_a_deleted_question(form)
 
-class ExamQuestionInline(admin.TabularInline):
+    def _refuse_a_deleted_question(self, form) -> None:
+        chosen = (form.cleaned_data or {}).get("question")
+        if chosen is None or form.cleaned_data.get("DELETE"):
+            return
+        if form.instance.pk is not None and "question" not in form.changed_data:
+            return
+        if chosen.is_deleted:
+            form.add_error("question", f"'{chosen.key}' has been deleted, so it cannot be added to an exam.")
+
+
+class ExamQuestionInline(QuestionPickerMixin, admin.TabularInline):
     """Which questions an exam asks, and in what order.
 
     The questions themselves are not edited here: an exam points at the bank, so changing a
@@ -728,10 +887,10 @@ class PracticeExamForm(forms.ModelForm):
 
 
 @admin.register(PracticeExam)
-class PracticeExamAdmin(PublishableAdmin):
+class PracticeExamAdmin(DeletableAdmin):
     list_display = ["title", "kind", "question_count", "clip_count", "pass_mark", "order", "state"]
     list_editable = ["order"]
-    list_filter = ["status", "kind"]
+    list_filter = [DeletedFilter, "status", "kind"]
     search_fields = ["title", "slug", "description"]
     prepopulated_fields = {"slug": ("title",)}
     form = PracticeExamForm

@@ -18,7 +18,7 @@ from django.db.models import Count, Exists, Max, OuterRef, Q
 from django.utils import timezone
 
 from apps.core import audit, email, images
-from apps.core.models import PublishStatus
+from apps.core.models import DeletableModel, PublishStatus
 from apps.learning import hazard_detection, html
 from apps.learning.models import (
     AVAILABLE_CONTENT_TYPES,
@@ -82,9 +82,12 @@ def live(queryset, at=None):
     next Monday, and until then it stays out of sight.
     """
     at = at or timezone.now()
-    return queryset.filter(status=PublishStatus.PUBLISHED).filter(
+    showing = queryset.filter(status=PublishStatus.PUBLISHED).filter(
         Q(publish_from__isnull=True) | Q(publish_from__lte=at)
     )
+    if issubclass(queryset.model, DeletableModel):
+        showing = showing.filter(deleted_at__isnull=True)
+    return showing
 
 
 def live_subchapters(queryset=None, at=None):
@@ -118,6 +121,9 @@ def live_content_of(subchapter: Subchapter, at=None):
 
 def problems_with(instance) -> list[str]:
     """Everything that would stop this being published. Empty means it is ready."""
+    if getattr(instance, "deleted_at", None) is not None:
+        return ["This has been deleted, so it cannot be published."]
+
     if isinstance(instance, Chapter):
         return _problems_with_chapter(instance)
     if isinstance(instance, Subchapter):
@@ -370,7 +376,12 @@ def problems_with_exam(exam: PracticeExam) -> list[str]:
     elif not questions and not clips:
         problems.append("This exam has no questions or hazard clips yet. Add at least one of either.")
 
-    drafts = [question for question in questions if not question.is_published]
+    deleted = [question for question in questions if question.is_deleted]
+    if deleted:
+        listed = ", ".join(question.key for question in deleted[:5])
+        problems.append(f"Some questions have been deleted and need taking out of this exam: {listed}.")
+
+    drafts = [question for question in questions if not question.is_published and not question.is_deleted]
     if drafts:
         # Naming them, so staff can go and fix the right ones.
         listed = ", ".join(question.key for question in drafts[:5])
@@ -410,6 +421,8 @@ def _problems_with_content_body(content: LearningContent) -> list[str]:
     elif content.content_type == ContentType.QUESTION:
         if content.question is None:
             problems.append("No question has been chosen from the bank.")
+        elif content.question.is_deleted:
+            problems.append(f"The question '{content.question.key}' has been deleted. Choose another one.")
         elif not content.question.is_published:
             problems.append(f"The question '{content.question.key}' is not published yet.")
     elif content.content_type == ContentType.HAZARD:
@@ -478,6 +491,9 @@ def unpublish(*, actor, instance, reason: str = ""):
     if was == PublishStatus.DRAFT:
         return instance
 
+    if getattr(instance, "deleted_at", None) is not None:
+        return instance
+
     if isinstance(instance, LearningContent):
         Subchapter.objects.select_for_update().filter(pk=instance.subchapter_id).first()
 
@@ -496,6 +512,91 @@ def unpublish(*, actor, instance, reason: str = ""):
         reason=reason,
     )
     return instance
+
+
+def delete_permission_for(instance) -> str:
+    meta = instance._meta
+    return f"{meta.app_label}.delete_{meta.model_name}"
+
+
+@transaction.atomic
+def delete_content(*, actor, instance, reason: str = ""):
+    require_permission(actor, delete_permission_for(instance))
+
+    locked = type(instance).objects.select_for_update().filter(pk=instance.pk).first()
+    if locked is None or locked.is_deleted:
+        return locked or instance
+
+    was = locked.status
+    locked.deleted_at = timezone.now()
+    locked.status = PublishStatus.ARCHIVED
+    locked.save(update_fields=["deleted_at", "status", "updated_at"])
+
+    audit.record(
+        actor=actor,
+        action=f"learning.{locked._meta.model_name}.deleted",
+        target=locked,
+        changes={
+            "status": {"from": was, "to": PublishStatus.ARCHIVED},
+            "deleted_at": {"from": "", "to": locked.deleted_at.isoformat()},
+        },
+        reason=reason,
+    )
+    logger.info("%s deleted %s %s", getattr(actor, "email", "system"), locked._meta.model_name, locked.pk)
+
+    if isinstance(locked, Question):
+        _take_unpassable_exams_off_the_site(actor=actor, question=locked)
+
+    return locked
+
+
+def unpassable(exam: PracticeExam, at=None) -> bool:
+    asked = questions_in_exam(exam, at=at).count()
+    if not asked and not clips_in_exam(exam, at=at).exists():
+        return True
+    return asked < (exam.pass_mark or 0)
+
+
+def _take_unpassable_exams_off_the_site(*, actor, question: Question) -> list[PracticeExam]:
+    emptied = []
+    exams = PracticeExam.objects.filter(
+        exam_questions__question=question,
+        status=PublishStatus.PUBLISHED,
+        deleted_at__isnull=True,
+    ).select_for_update()
+
+    for exam in exams:
+        if not unpassable(exam):
+            continue
+
+        exam.status = PublishStatus.DRAFT
+        exam.save(update_fields=["status", "updated_at"])
+        audit.record(
+            actor=actor,
+            action="learning.practiceexam.unpublished",
+            target=exam,
+            changes={"status": {"from": PublishStatus.PUBLISHED, "to": PublishStatus.DRAFT}},
+            reason=f"The paper could no longer be passed after the question '{question.key}' was deleted.",
+        )
+        logger.info("Took exam %s off the site: it could not be passed after deleting %s", exam.pk, question.key)
+        emptied.append(exam)
+
+    return emptied
+
+
+def still_referring_to(question: Question) -> dict[str, list[str]]:
+    reduced: list[str] = []
+    broken: list[str] = []
+    for exam in PracticeExam.objects.filter(exam_questions__question=question, deleted_at__isnull=True):
+        (broken if unpassable(exam) else reduced).append(exam.title)
+
+    return {
+        "exams": sorted(reduced),
+        "unpassable": sorted(broken),
+        "lessons": sorted(
+            LearningContent.objects.filter(question=question).values_list("title", flat=True),
+        ),
+    }
 
 
 @transaction.atomic
