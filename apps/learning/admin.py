@@ -1452,6 +1452,17 @@ class HazardClipAdmin(PreviewMixin, PublishableAdmin):
             },
         ),
         (
+            "After watching",
+            {
+                "fields": ("explanation",),
+                "description": (
+                    "Shown with the score once the clip has finished, and again when the clips are "
+                    "reviewed after a test. Optional — leave it empty and nothing is shown. Because "
+                    "it describes the hazards, students only see it once they have attempted the clip."
+                ),
+            },
+        ),
+        (
             "Publishing",
             {"fields": ("status", "publish_from", "published_at", "published_by", "readiness", "preview_link")},
         ),
