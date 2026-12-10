@@ -24,6 +24,7 @@ from apps.learning.models import (
     EbookSection,
     ExamKind,
     HazardClip,
+    HazardClipUsage,
     HazardWindow,
     LearningContent,
     MediaAsset,
@@ -156,6 +157,7 @@ def make_question(chapter):
 @pytest.fixture
 def make_clip(db):
     def build(slug="country-lane", title="Country lane", hazards=1, **fields):
+        fields.setdefault("usage", HazardClipUsage.BOTH)
         asset = MediaAsset.objects.create(title=f"{title} video", kind=MediaKind.VIDEO)
         asset.file.save(
             f"{slug}.mp4",

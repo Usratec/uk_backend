@@ -1189,8 +1189,8 @@ class HazardClipListView(APIView):
         if not entitlements.grants_feature(student, Feature.HAZARD):
             return plan_needed()
 
-        listing = services.live(
-            HazardClip.objects.select_related("media").prefetch_related("windows", "media__subtitles")
+        listing = services.for_practice(
+            services.live(HazardClip.objects.select_related("media").prefetch_related("windows", "media__subtitles"))
         )
         listing = reachable(student, listing, trial_content.TrialContent.clips)
         clips = list(listing.order_by("order", "title"))
@@ -1216,7 +1216,8 @@ class HazardClipView(APIView):
         if not entitlements.grants_feature(student, Feature.HAZARD):
             return None
         clips = HazardClip.objects.select_related("media").prefetch_related("windows", "media__subtitles")
-        return reachable(student, services.live(clips), trial_content.TrialContent.clips).filter(slug=slug).first()
+        live = services.for_practice(services.live(clips))
+        return reachable(student, live, trial_content.TrialContent.clips).filter(slug=slug).first()
 
 
 class HazardAttemptView(APIView):
@@ -1235,7 +1236,7 @@ class HazardAttemptView(APIView):
         if not entitlements.grants_feature(student, Feature.HAZARD):
             return plan_needed()
 
-        clips = services.live(HazardClip.objects.prefetch_related("windows"))
+        clips = services.for_practice(services.live(HazardClip.objects.prefetch_related("windows")))
         clip = reachable(student, clips, trial_content.TrialContent.clips).filter(slug=slug).first()
         if clip is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)

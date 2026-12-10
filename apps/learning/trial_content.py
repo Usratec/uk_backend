@@ -76,7 +76,7 @@ class TrialContent:
 def resolve(at=None) -> TrialContent:
     return TrialContent(
         chapter=services.live(Chapter.objects.all(), at).order_by("order", "title").first(),
-        clip=services.live(HazardClip.objects.all(), at).order_by("order", "title").first(),
+        clip=services.for_practice(services.live(HazardClip.objects.all(), at)).order_by("order", "title").first(),
         exam=services.live(PracticeExam.objects.filter(kind=ExamKind.MOCK), at).order_by("order", "title").first(),
         section=_first_section(at),
     )
