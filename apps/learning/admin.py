@@ -628,6 +628,12 @@ class QuestionOptionInline(admin.TabularInline):
         return _thumbnail(option.image.file, width=90)
 
 
+class ChapterOfAQuestionFilter(admin.RelatedFieldListFilter):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.empty_value_display = format_html("{}", "No chapter")
+
+
 class QuestionForm(ImageUploadForm):
     image_field = "media_image"
 
@@ -635,6 +641,7 @@ class QuestionForm(ImageUploadForm):
         model = Question
         fields = [
             "chapter",
+            "usage",
             "key",
             "question_type",
             "prompt",
@@ -654,8 +661,8 @@ class QuestionAdmin(PreviewMixin, DeletableAdmin):
     refers to it, which is the point of a bank rather than copies.
     """
 
-    list_display = ["prompt_preview", "key", "chapter", "question_type", "answer_summary", "state"]
-    list_filter = [DeletedFilter, "status", "question_type", "chapter"]
+    list_display = ["prompt_preview", "key", "chapter", "usage", "question_type", "answer_summary", "state"]
+    list_filter = [DeletedFilter, "status", "usage", "question_type", ("chapter", ChapterOfAQuestionFilter)]
     search_fields = ["key", "prompt", "explanation"]
     prepopulated_fields = {"key": ("prompt",)}
     list_select_related = ["chapter"]
@@ -668,6 +675,7 @@ class QuestionAdmin(PreviewMixin, DeletableAdmin):
             {
                 "fields": (
                     "chapter",
+                    "usage",
                     "key",
                     "question_type",
                     "prompt",

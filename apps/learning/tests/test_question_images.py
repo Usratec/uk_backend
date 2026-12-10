@@ -5,7 +5,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 
 from apps.learning import services
-from apps.learning.models import MediaAsset, MediaKind, Question, QuestionOption, QuestionType
+from apps.learning.models import MediaAsset, MediaKind, Question, QuestionOption, QuestionType, QuestionUsage
 
 from .conftest import png_bytes
 from .test_admin import change_url, preview_url
@@ -39,6 +39,7 @@ def upload(name: str = "junction.png", content: bytes | None = None, content_typ
 def question_form(chapter, **overrides) -> dict:
     form = {
         "chapter": chapter.pk,
+        "usage": QuestionUsage.PRACTICE,
         "key": "junction-ahead",
         "question_type": QuestionType.SINGLE,
         "prompt": "What is the sign ahead telling you?",
