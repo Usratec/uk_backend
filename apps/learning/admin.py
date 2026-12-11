@@ -735,8 +735,8 @@ class QuestionAdmin(PreviewMixin, DeletableAdmin):
             )
         if still["lessons"]:
             notes.append(
-                f"'{question.key}' was deleted, but these lessons still check it, so there is "
-                f"nothing for a student to answer in them: {', '.join(still['lessons'])}."
+                f"'{question.key}' was deleted, so these lessons no longer show the step that "
+                f"checked it: {', '.join(still['lessons'])}. Add another check if they need one."
             )
         return notes
 

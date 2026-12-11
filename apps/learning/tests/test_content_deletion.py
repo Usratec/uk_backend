@@ -359,6 +359,30 @@ class TestWhatStudentsCanReach:
         assert [question["key"] for question in asked] == ["second"]
         assert (marked["total"], marked["score"]) == (1, 1)
 
+    def test_a_lesson_drops_the_step_that_checked_a_deleted_question(
+        self, api, student, publisher, published_tree, subchapter, make_question
+    ):
+        question = make_question(key="check-me")
+        services.publish(actor=publisher, instance=question)
+        lesson = LearningContent.objects.create(
+            subchapter=subchapter,
+            slug="check-it",
+            title="Check what you know",
+            content_type=ContentType.QUESTION,
+            question=question,
+            order=2,
+        )
+        services.publish(actor=publisher, instance=lesson)
+        learner = student()
+        url = reverse("learn-lesson", args=[subchapter.slug])
+        assert any(block.get("type") == "check" for block in sign_in(api, learner).get(url).data["lesson"]["blocks"])
+
+        services.delete_content(actor=publisher, instance=question)
+
+        blocks = sign_in(api, learner).get(url).data["lesson"]["blocks"]
+        assert not any(block.get("type") == "check" for block in blocks)
+        assert "check-me" not in str(blocks)
+
 
 class TestHistoryIsStillThere:
     def test_a_result_still_opens_after_its_exam_is_deleted(self, api, publisher, sat_exam):

@@ -113,7 +113,8 @@ def live_lesson(slug: str, at=None):
 
 
 def live_content_of(subchapter: Subchapter, at=None):
-    return live(subchapter.content.all(), at)
+    showing = live(subchapter.content.all(), at)
+    return showing.exclude(content_type=ContentType.QUESTION, question__deleted_at__isnull=False)
 
 
 # --- Checks before anything reaches students -----------------------------------------------------
