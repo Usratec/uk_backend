@@ -53,6 +53,8 @@ INLINE_MODELS = (
     "examhazardclip",
 )
 REMOVING = tuple(f"learning.delete_{model}" for model in INLINE_MODELS)
+
+DELETING = ("learning.delete_question", "learning.delete_practiceexam")
 PUBLISHABLE = (
     "chapter",
     "subchapter",
@@ -66,7 +68,9 @@ PUBLISHABLE = (
 PUBLISHING = tuple(f"learning.publish_{model}" for model in PUBLISHABLE)
 
 CONTENT_EDITOR = StaffRole(name="Content Editor", permissions=EDITING + REMOVING + WATCHING)
-CONTENT_PUBLISHER = StaffRole(name="Content Publisher", permissions=EDITING + REMOVING + PUBLISHING + WATCHING)
+CONTENT_PUBLISHER = StaffRole(
+    name="Content Publisher", permissions=EDITING + REMOVING + DELETING + PUBLISHING + WATCHING
+)
 MARKETING_SUPPORT = StaffRole(name="Marketing Support", permissions=LEADS)
 
 ROLES = (CONTENT_EDITOR, CONTENT_PUBLISHER, MARKETING_SUPPORT)

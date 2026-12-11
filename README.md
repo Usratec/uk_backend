@@ -917,6 +917,45 @@ only, under **Ebook sample requests**, with whether they agreed to study tips an
 are addresses and marketing consent rather than course material, so writing or releasing e-books
 does not come with them: they are granted by the **Marketing Support** role alone.
 
+Deleting a question or an exam is a soft delete, deliberately, and it is the only kind of delete
+either has. Those two screens carry the usual delete button and *Delete selected* action, but what
+they run is `learning.services.delete_content`, which stamps `deleted_at` and archives the record
+instead of removing it; nothing in the admin hard-deletes a question or an exam, and neither
+Django's cascade nor a confirmation page offering to take related rows with it is ever reached.
+
+The reason is what points at those rows. A student's answer points at the question they answered
+(`QuestionAttempt.question`) and a sitting at the exam they sat (`MockAttempt.exam`), both with
+`on_delete=CASCADE`, so deleting the row for real would delete that student's history with it and
+leave a result page with nothing to show its marks against. Keeping the row keeps all of it: every
+attempt, answer, score and saved result stays exactly as it was and still reads correctly, and a
+finished sitting opens again at `GET /api/learn/exam-attempts/<id>/` after its exam is deleted,
+because the marked paper was stored on the attempt when it was marked.
+
+Deleted content is out of reach everywhere it should be. `services.live()` — the one function
+every student-facing query for a question or an exam already goes through — filters out both the
+archived status and `deleted_at`, so a deleted exam leaves the listings and its entry points, and
+a deleted question leaves practice, the offline pack and any exam that still lists it (that paper
+simply asks one question fewer, exactly as it does when a question is unpublished).
+
+A published paper that can no longer be *passed* is taken off the site by the same service, back
+to being a draft, and the admin says which papers and why. That is either of two things: nothing
+left to sit at all — no live question and no live clip — or fewer questions left than the pass
+mark asks for, which is the same trap arriving by degrees. A paper nobody can pass is worse than a
+missing one: a student could open it, answer everything right, be failed against a mark the paper
+can no longer reach, and spend one of their sittings doing it. Nothing else about the paper
+changes: its questions, its clips and every sitting of it stay as they were, and publishing it
+again is the usual deliberate act — lower the pass mark or add questions first. In the admin,
+deleted content drops out of the question picker and out of the listings, which default to *Not
+deleted* and can be switched to *Deleted* to find something deleted by mistake; it cannot be
+published, edited or added to an exam or a lesson, and deleting it twice does nothing the second
+time. Nothing it is made of is touched: a deleted question keeps its answer options and its places
+in exams, and a deleted exam keeps its questions in the bank for other papers.
+
+
+The question picker shows each question's key beside its text — `What does this sign mean?
+(sign-giveway)` — because a dozen questions read alike and the key is what tells them apart. The
+text is cut short before the key so a long question cannot push it off the row.
+
 Reaching the CRM is granted on purpose. `apps/staff` gates the areas holding customer data on
 permissions actually recorded against an account, so being a Django superuser is not by itself a
 way in — a superuser must grant themselves the permission first. That is least privilege by
@@ -929,6 +968,8 @@ Roles are declared in code, in each app's `roles.py`, and created by a migration
 | CRM Manager | Look customers up and read their records |
 | Marketing Support | Read the visitors who asked for a free sample chapter |
 | Support Agent | Read the contact form's messages |
+| Content Editor | Write and change learning material, but not release or delete it |
+| Content Publisher | The same, and release it, and delete a question or an exam |
 
 `uv run python manage.py sync_roles` sets each role group's permissions to exactly what the code
 declares, so permissions added by hand in the admin are taken back. No role carries

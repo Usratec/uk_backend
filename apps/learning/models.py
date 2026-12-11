@@ -35,7 +35,7 @@ from django.utils.text import slugify
 from apps.catalog.models import Feature
 from apps.core import images
 from apps.core.fields import SanitizedFileField, SanitizedImageField
-from apps.core.models import PublishableModel, TimestampedModel
+from apps.core.models import DeletableModel, PublishableModel, TimestampedModel
 from apps.core.uploads import DOCUMENT_TYPES, RASTER_IMAGE_TYPES, VIDEO_TYPES, require_upload
 from apps.learning import html
 
@@ -468,7 +468,7 @@ class QuestionType(models.TextChoices):
     IMAGE = "image", "Road sign answers"
 
 
-class Question(PublishableModel, TimestampedModel):
+class Question(PublishableModel, DeletableModel, TimestampedModel):
     """A question in the bank.
 
     Questions live in one bank and are referred to wherever they are used — in a subchapter, in a
@@ -579,7 +579,7 @@ class ExamKind(models.TextChoices):
     MOCK = "mock", "Mock test"
 
 
-class PracticeExam(PublishableModel, TimestampedModel):
+class PracticeExam(PublishableModel, DeletableModel, TimestampedModel):
     slug = models.SlugField(unique=True)
     title = models.CharField(max_length=160)
     description = models.CharField(max_length=300, blank=True)
