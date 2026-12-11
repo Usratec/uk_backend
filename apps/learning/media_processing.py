@@ -512,7 +512,8 @@ def _may_watch(*, student, asset: MediaAsset) -> bool:
         return True
 
     all_clips = services.live(HazardClip.objects.filter(media=asset), at=now)
-    clips = all_clips if trial is None else trial.clips(all_clips)
+    practice_clips = services.for_practice(all_clips)
+    clips = practice_clips if trial is None else trial.clips(practice_clips)
     if Feature.HAZARD in unlocked and clips.exists():
         return True
 

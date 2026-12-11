@@ -870,6 +870,17 @@ class HazardVoidReason(models.TextChoices):
     TOO_MANY = "too_many", "Clicked more often than the clip allows"
 
 
+class HazardClipUsage(models.TextChoices):
+    PRACTICE = "practice", "Practice"
+    MOCK = "mock", "Mock tests"
+    BOTH = "both", "Both"
+
+
+CLIP_PRACTICE_USAGES = frozenset({HazardClipUsage.PRACTICE, HazardClipUsage.BOTH})
+
+CLIP_MOCK_USAGES = frozenset({HazardClipUsage.MOCK, HazardClipUsage.BOTH})
+
+
 class HazardClip(PublishableModel, TimestampedModel):
     """A video with hazards in it for a student to spot.
 
@@ -913,6 +924,16 @@ class HazardClip(PublishableModel, TimestampedModel):
         ),
     )
     order = models.PositiveSmallIntegerField(default=0)
+    usage = models.CharField(
+        "where it is used",
+        max_length=10,
+        choices=HazardClipUsage.choices,
+        default=HazardClipUsage.MOCK,
+        help_text=(
+            "Where students meet this clip. Publishing puts it on the site; this decides where it "
+            "appears. A clip kept for mock tests is never listed in hazard perception practice."
+        ),
+    )
 
     class Meta:
         ordering = ["order", "title"]
@@ -921,11 +942,23 @@ class HazardClip(PublishableModel, TimestampedModel):
             models.CheckConstraint(
                 condition=models.Q(duration_seconds__isnull=True) | models.Q(duration_seconds__gt=0),
                 name="hazard_clip_duration_is_positive",
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(usage__in=HazardClipUsage.values),
+                name="hazard_clip_usage_is_known",
+            ),
         ]
 
     def __str__(self) -> str:
         return self.title
+
+    @property
+    def in_practice(self) -> bool:
+        return self.usage in CLIP_PRACTICE_USAGES
+
+    @property
+    def in_mock_tests(self) -> bool:
+        return self.usage in CLIP_MOCK_USAGES
 
     @property
     def top_score(self) -> int:

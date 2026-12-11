@@ -20,6 +20,7 @@ from apps.learning.models import (
     ContentType,
     HazardAttempt,
     HazardClip,
+    HazardClipUsage,
     HazardWindow,
     LearningContent,
     MediaAsset,
@@ -52,7 +53,11 @@ def clip_video(db):
 def clip(clip_video):
     """A clip with one hazard between 10s and 15s, so each band is one second wide."""
     clip = HazardClip.objects.create(
-        slug="country-lane", title="Country lane", description="A cyclist pulls out.", media=clip_video
+        slug="country-lane",
+        title="Country lane",
+        description="A cyclist pulls out.",
+        media=clip_video,
+        usage=HazardClipUsage.BOTH,
     )
     HazardWindow.objects.create(clip=clip, label="Cyclist pulls out", starts_at="10.00", ends_at="15.00", order=1)
     return clip
@@ -623,7 +628,9 @@ class TestHowTheStudentHasDoneOnAClip:
         assert clip["bestScore"] == 0
 
     def test_only_this_clip_counts_towards_its_statistics(self, api, student, live_clip, clip_video, publisher):
-        other = HazardClip.objects.create(slug="motorway", title="Motorway", media=clip_video)
+        other = HazardClip.objects.create(
+            slug="motorway", title="Motorway", media=clip_video, usage=HazardClipUsage.BOTH
+        )
         HazardWindow.objects.create(clip=other, label="Lorry drifts", starts_at="5.00", ends_at="10.00", order=1)
         services.publish(actor=publisher, instance=other)
         learner = sign_in(api, student())
@@ -816,6 +823,7 @@ class TestManagingTheExplanationInTheAdmin:
                 "max_clicks": 15,
                 "duration_seconds": "",
                 "order": 0,
+                "usage": HazardClipUsage.MOCK,
                 "publish_from": "",
                 "windows-TOTAL_FORMS": "0",
                 "windows-INITIAL_FORMS": "0",
@@ -1060,6 +1068,7 @@ def clip_form(clip, **overrides) -> dict:
         "max_clicks": clip.max_clicks,
         "duration_seconds": "" if clip.duration_seconds is None else str(clip.duration_seconds),
         "order": clip.order,
+        "usage": clip.usage,
         "publish_from": "",
         "windows-TOTAL_FORMS": str(len(windows)),
         "windows-INITIAL_FORMS": str(len(windows)),

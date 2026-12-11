@@ -19,6 +19,7 @@ from apps.learning.models import (
     ContentType,
     EbookSection,
     HazardClip,
+    HazardClipUsage,
     HazardWindow,
     LearningContent,
     MediaAsset,
@@ -367,7 +368,9 @@ class TestWhatIsHandedOver:
 def published_clip(publisher, asset: MediaAsset, slug: str = "country-lane") -> HazardClip:
     from apps.learning import services
 
-    clip = HazardClip.objects.create(slug=slug, title=slug.replace("-", " ").title(), media=asset)
+    clip = HazardClip.objects.create(
+        slug=slug, title=slug.replace("-", " ").title(), media=asset, usage=HazardClipUsage.BOTH
+    )
     HazardWindow.objects.create(clip=clip, label="A cyclist", starts_at="10.00", ends_at="15.00", order=1)
     services.publish(actor=publisher, instance=clip)
     return clip
@@ -622,7 +625,7 @@ class TestOtherPlacesAVideoIsUsed:
 
     def test_an_unpublished_hazard_clip_s_video_cannot(self, learner, distribution):
         asset = ready_video("Country lane")
-        HazardClip.objects.create(slug="country-lane", title="Country lane", media=asset)
+        HazardClip.objects.create(slug="country-lane", title="Country lane", media=asset, usage=HazardClipUsage.BOTH)
 
         assert learner.get(playback_url(asset.upload_token)).status_code == 402
 

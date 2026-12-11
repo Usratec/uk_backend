@@ -824,16 +824,33 @@ class ExamQuestionInline(QuestionPickerMixin, admin.TabularInline):
 class ExamHazardClipInlineFormSet(forms.BaseInlineFormSet):
     def clean(self) -> None:
         super().clean()
+        clips = _kept(self, "clip")
+        self._refuse_clips_kept_for_practice()
+
         wanted = self.instance.hazard_pass_mark
         if not wanted:
             return
 
-        clips = _kept(self, "clip")
         available = sum(clip.top_score for clip in clips)
         if wanted > available:
             raise forms.ValidationError(
                 f"The hazard perception pass mark is {wanted}, but these clips are only worth "
                 f"{available} marks, so nobody could pass them however early every hazard was spotted."
+            )
+
+    def _refuse_clips_kept_for_practice(self) -> None:
+        for form in self.forms:
+            if not form.cleaned_data or form.cleaned_data.get("DELETE"):
+                continue
+            clip = form.cleaned_data.get("clip")
+            if clip is None or clip.in_mock_tests:
+                continue
+            if form.instance.pk is not None and "clip" not in form.changed_data:
+                continue
+            form.add_error(
+                "clip",
+                f"'{clip.title}' is set to practice only, so it is not meant for a test. "
+                "Set its usage to 'Mock tests' or 'Both' first, or choose another clip.",
             )
 
 
@@ -1419,10 +1436,10 @@ class HazardWindowInline(admin.TabularInline):
 class HazardClipAdmin(PreviewMixin, PublishableAdmin):
     """Hazard perception clips: a video from the library, plus when its hazards develop."""
 
-    list_display = ["still", "title", "hazard_count", "top_score", "max_clicks", "order", "state"]
+    list_display = ["still", "title", "usage", "hazard_count", "top_score", "max_clicks", "order", "state"]
     list_display_links = ["title"]
     list_editable = ["order"]
-    list_filter = ["status"]
+    list_filter = ["status", "usage"]
     search_fields = ["title", "slug", "description"]
     prepopulated_fields = {"slug": ("title",)}
     autocomplete_fields = ["media"]
@@ -1435,6 +1452,18 @@ class HazardClipAdmin(PreviewMixin, PublishableAdmin):
                 "description": (
                     "The video comes from the media library. The thumbnail is uploaded here and is "
                     "optional — tick 'Clear' beside it to remove one."
+                ),
+            },
+        ),
+        (
+            "Where it is used",
+            {
+                "fields": ("usage",),
+                "description": (
+                    "Publishing a clip puts it on the site; this decides where students meet it. "
+                    "'Practice' lists it in hazard perception practice. 'Mock tests' keeps it out "
+                    "of practice and leaves it for staff to put in a test. 'Both' does each. "
+                    "Changing this never touches the tests a clip is already in."
                 ),
             },
         ),
@@ -1468,6 +1497,13 @@ class HazardClipAdmin(PreviewMixin, PublishableAdmin):
         ),
     )
     readonly_fields = ["status", "published_at", "published_by", "readiness", "preview_link", "thumbnail_preview"]
+
+    def get_search_results(self, request: HttpRequest, queryset, search_term: str):
+        queryset, may_have_duplicates = super().get_search_results(request, queryset, search_term)
+        asked_from = (request.GET.get("app_label"), request.GET.get("model_name"), request.GET.get("field_name"))
+        if asked_from == ("learning", "examhazardclip", "clip"):
+            queryset = services.for_mock_tests(queryset)
+        return queryset, may_have_duplicates
 
     @admin.display(description="Hazards")
     def hazard_count(self, clip: HazardClip) -> int:

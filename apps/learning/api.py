@@ -1190,8 +1190,8 @@ class HazardClipListView(APIView):
         if not entitlements.grants_feature(student, Feature.HAZARD):
             return plan_needed()
 
-        listing = services.live(
-            HazardClip.objects.select_related("media").prefetch_related("windows", "media__subtitles")
+        listing = services.for_practice(
+            services.live(HazardClip.objects.select_related("media").prefetch_related("windows", "media__subtitles"))
         )
         listing = reachable(student, listing, trial_content.TrialContent.clips)
         clips = list(listing.order_by("order", "title"))
@@ -1221,7 +1221,7 @@ class HazardClipView(APIView):
 
     def _find(self, slug: str):
         clips = HazardClip.objects.select_related("media").prefetch_related("windows", "media__subtitles")
-        return services.live(clips).filter(slug=slug).first()
+        return services.watchable(services.live(clips)).filter(slug=slug).first()
 
 
 class HazardAttemptView(APIView):
@@ -1240,7 +1240,8 @@ class HazardAttemptView(APIView):
         if not entitlements.grants_feature(student, Feature.HAZARD):
             return plan_needed()
 
-        clip = services.live(HazardClip.objects.prefetch_related("windows")).filter(slug=slug).first()
+        clips = services.watchable(services.live(HazardClip.objects.prefetch_related("windows")))
+        clip = clips.filter(slug=slug).first()
         if clip is None:
             return _not_found()
         if beyond_the_trial(student, clip):

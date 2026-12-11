@@ -22,6 +22,8 @@ from apps.core.models import DeletableModel, PublishStatus
 from apps.learning import hazard_detection, html
 from apps.learning.models import (
     AVAILABLE_CONTENT_TYPES,
+    CLIP_MOCK_USAGES,
+    CLIP_PRACTICE_USAGES,
     QUESTION_PRACTICE_USAGES,
     Chapter,
     ContentType,
@@ -95,6 +97,21 @@ def live(queryset, at=None):
 def practisable(queryset=None, at=None):
     questions = Question.objects.all() if queryset is None else queryset
     return live(questions, at).filter(chapter__isnull=False, usage__in=QUESTION_PRACTICE_USAGES)
+
+
+def for_practice(queryset):
+    return queryset.filter(usage__in=CLIP_PRACTICE_USAGES)
+
+
+def for_mock_tests(queryset):
+    return queryset.filter(usage__in=CLIP_MOCK_USAGES)
+
+
+def watchable(queryset, at=None):
+    in_a_lesson = live(LearningContent.objects.filter(hazard_clip=OuterRef("pk")), at).filter(
+        subchapter__in=live_subchapters(at=at)
+    )
+    return queryset.filter(Q(usage__in=CLIP_PRACTICE_USAGES) | Exists(in_a_lesson))
 
 
 def live_subchapters(queryset=None, at=None):
@@ -330,10 +347,7 @@ def warnings_about(instance) -> list[str]:
                 f"'{chapter.title}' practice. It can still be put in an exam by hand."
             ]
     if isinstance(instance, PracticeExam):
-        if instance.hazard_pass_mark is None and instance.hazard_clips.exists():
-            if not instance.questions.exists():
-                return ["This test is clips only and has no hazard pass mark, so every student will pass it."]
-            return ["This test has clips but no hazard pass mark, so students pass it on the questions alone."]
+        return _warnings_about_exam(instance)
     if isinstance(instance, Ebook):
         if instance.file_id is None and not ebook_sections(instance).exists():
             return ["No section of this book is published yet and it has no document, so students will see it empty."]
@@ -344,6 +358,27 @@ def warnings_about(instance) -> list[str]:
                 "This clip has no length, so clicking spread evenly across it will not be spotted.",
             ]
     return []
+
+
+def _warnings_about_exam(exam: PracticeExam) -> list[str]:
+    warnings = []
+    clips = list(exam.hazard_clips.all())
+
+    if exam.hazard_pass_mark is None and clips:
+        if not exam.questions.exists():
+            warnings.append("This test is clips only and has no hazard pass mark, so every student will pass it.")
+        else:
+            warnings.append("This test has clips but no hazard pass mark, so students pass it on the questions alone.")
+
+    kept_for_practice = [clip.title for clip in clips if not clip.in_mock_tests]
+    if kept_for_practice:
+        listed = ", ".join(kept_for_practice[:5])
+        warnings.append(
+            f"Some clips in this test are set to practice only: {listed}. "
+            "They are still sat here; set them to 'Mock tests' or 'Both', or take them out."
+        )
+
+    return warnings
 
 
 def problems_with_question(question: Question) -> list[str]:
