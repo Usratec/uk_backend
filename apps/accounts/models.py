@@ -136,6 +136,12 @@ class User(AbstractBaseUser, PermissionsMixin, TimestampedModel):
     is_staff = models.BooleanField(default=False)
     date_joined = models.DateTimeField(default=timezone.now)
 
+    deleted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Set when the learner deleted their own account. Their details are anonymised, irreversibly.",
+    )
+
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS = ["first_name"]
 
@@ -171,6 +177,10 @@ class User(AbstractBaseUser, PermissionsMixin, TimestampedModel):
     @property
     def has_google_auth(self) -> bool:
         return self.auth_method == AuthMethod.GOOGLE or bool(self.google_id)
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.deleted_at is not None
 
 
 class GuestSession(TimestampedModel):

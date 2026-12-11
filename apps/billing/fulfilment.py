@@ -62,6 +62,14 @@ def _activate_paid_order(order: Order) -> tuple[Order, User] | None:
         logger.error("Refusing to fulfil order %s, which is %s", order.id, order.status)
         return None
 
+    if buyer_was_deleted(order):
+        logger.error(
+            "Order %s settled after account %s was deleted; it is unfulfilled and needs refunding by hand",
+            order.id,
+            order.user_id,
+        )
+        return
+
     user = provision_account(order)
     subscription, _ = entitlements.activate(order, user)
     learner_notifications.notify_quietly(
@@ -71,6 +79,11 @@ def _activate_paid_order(order: Order) -> tuple[Order, User] | None:
 
     order.refresh_from_db()
     return order, user
+
+
+def buyer_was_deleted(order: Order) -> bool:
+    buyer = order.user
+    return buyer is not None and buyer.deleted_at is not None
 
 
 def provision_account(order: Order) -> User:

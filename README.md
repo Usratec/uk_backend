@@ -61,7 +61,7 @@ container start, so scaling out can't run them concurrently.
 | Blog | `GET /api/blog/`, `GET /api/blog/<slug>/`, `GET /api/blog/<slug>/cover-image/`, `GET /api/blog/<slug>/social-image/`, `GET /api/blog/images/<uuid>/` |
 | Sitemap | `GET /api/sitemap.xml` |
 | Payments | `POST /api/payments/intent/`, `POST /api/payments/checkout/`, `POST /api/payments/promo-codes/validate/`, `GET /api/payments/orders/<uuid>/`, `POST /api/payments/webhook/stripe/` |
-| Cabinet | `GET/PATCH /api/cabinet/profile/`, `POST/DELETE /api/cabinet/profile/photo/`, `POST /api/cabinet/email/change/`, `GET /api/cabinet/email/change/confirm/`, `POST /api/cabinet/password/change/`, `GET /api/cabinet/subscription/`, `GET /api/cabinet/orders/` |
+| Cabinet | `GET/PATCH /api/cabinet/profile/`, `POST/DELETE /api/cabinet/profile/photo/`, `POST /api/cabinet/email/change/`, `GET /api/cabinet/email/change/confirm/`, `POST /api/cabinet/password/change/`, `POST /api/cabinet/account/delete/`, `GET /api/cabinet/subscription/`, `GET /api/cabinet/orders/` |
 | Notifications | `GET /api/notifications/`, `POST /api/notifications/read-all/`, `POST /api/notifications/<id>/read/` |
 | Learning | `GET /api/learn/topics/`, `GET /api/learn/lessons/<slug>/`, `POST /api/learn/videos/<slug>/progress/`, `GET /api/learn/offline/practice/`, `POST /api/learn/answers/batch/` (and the rest of `/api/learn/`) |
 | Public e-books | `GET /api/learn/ebook/public/`, `GET /api/learn/ebook/public/samples/<slug>/`, `POST /api/learn/ebook/public/sample-request/` |
@@ -434,6 +434,35 @@ bucket in production, where URLs are signed and short-lived), under a random nam
 per account, and the file behind a replaced or removed photo is deleted so nothing is orphaned.
 
 What is stored is never the file that arrived. See **Uploaded pictures carry no metadata** below.
+
+### Deleting your own account
+
+`POST /api/cabinet/account/delete/` deletes the signed-in learner's account. Apple and Google both
+require an app that can create an account to be able to delete one from inside the app, so this
+cannot be a message to support; nobody at 1Theory has to act for it to happen.
+
+The body is `{"confirm": true, "current_password": "…"}`. `confirm` must be `true`, so a stray POST
+cannot erase an account, and the password is checked exactly as it is for an email change —
+an access token on its own is not proof of ownership. A Google-only account has no password to
+check, so for it the signed-in session is the proof and `current_password` is ignored.
+
+| Answer | When |
+|---|---|
+| `200 {"detail": "Your account has been deleted."}` | done, and nothing can be undone |
+| `400` | `confirm` missing or false, or the password is wrong |
+| `403` | a staff account; those are closed by an administrator, so support cannot lock itself out |
+| `409` | already deleted |
+| `429` | more than five attempts an hour, so the endpoint cannot be used to guess a password |
+
+**What happens.** The account row is kept but anonymised, and everything personal attached to it is
+deleted outright. Cleared on the account: the email address (replaced with a random
+`deleted-…@deleted.invalid`, which frees the real address for a new sign-up), the name, phone,
+postcode, test date, confidence level, marketing consent and its timestamp, the Google id, the
+verified flag, `last_login`, the password (set unusable) and the profile photo — the stored file is
+deleted from the bucket too. `is_active` becomes false and `deleted_at` is stamped. Deleted
+outright: every security-link token, push subscription and in-app notification, and all study
+progress — question attempts, mock attempts, lesson and video progress, saved questions, hazard
+attempts and e-book progress.
 
 ### Learner order history
 

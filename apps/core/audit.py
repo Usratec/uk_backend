@@ -29,6 +29,21 @@ def record(*, actor, action: str, target, changes: dict | None = None, reason: s
     )
 
 
+ERASED = "(erased with the account)"
+
+
+def anonymise_subject(*, subject, label: str) -> int:
+    content_type = ContentType.objects.get_for_model(subject)
+    AuditEvent.objects.filter(actor=subject).update(actor_email=label)
+
+    entries = list(AuditEvent.objects.filter(target_type=content_type, target_id=str(subject.pk)))
+    for entry in entries:
+        entry.target_label = label
+        entry.changes = {field: {"from": ERASED, "to": ERASED} for field in entry.changes}
+        entry.save(update_fields=["target_label", "changes"])
+    return len(entries)
+
+
 def diff(before: dict, after: dict) -> dict:
     """Describe what changed between two field dictionaries, leaving out what did not."""
     return {

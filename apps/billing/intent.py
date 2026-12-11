@@ -4,6 +4,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.accounts.models import User
@@ -390,6 +391,19 @@ def expire_live_payments(limit: int = 200) -> int:
         Order.objects.filter(pk__in=expired).update(payment_intent_cancel_requested_at=now, updated_at=now)
         logger.info("Asked Stripe to cancel %d expired embedded payments", len(expired))
     return len(expired)
+
+
+def cancel_live_payments_of(*, user: User, email: str) -> int:
+    now = timezone.now()
+    requested = (
+        Order.objects.holding_a_live_payment()
+        .filter(Q(user=user) | Q(email__iexact=email))
+        .filter(payment_intent_cancel_requested_at__isnull=True)
+        .update(payment_intent_cancel_requested_at=now, updated_at=now)
+    )
+    if requested:
+        logger.info("Asked Stripe to cancel %d payments left open by deleted account %s", requested, user.pk)
+    return requested
 
 
 def cancel_requested_payments(limit: int = 200) -> int:
