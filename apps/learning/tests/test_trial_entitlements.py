@@ -6,6 +6,7 @@ from django.utils import timezone
 
 from apps.entitlements import trial
 from apps.entitlements.models import TrialStatus
+from apps.learning.api import PLAN_NEEDED
 from apps.learning.models import GuestProgress, MockAttempt
 from apps.learning.tests.conftest import PASSWORD, as_guest, expire, sign_in
 
@@ -85,16 +86,22 @@ class TestWhatStaysLocked:
 
         assert [clip["slug"] for clip in listed] == [world["clip"].slug]
 
-    def test_a_second_hazard_clip_is_not_found(self, on_trial):
+    def test_a_second_hazard_clip_asks_for_a_plan(self, on_trial):
         client, _session, world = on_trial
 
-        assert client.get(clip_url(world["other_clip"].slug)).status_code == 404
+        response = client.get(clip_url(world["other_clip"].slug))
+
+        assert response.status_code == 402
+        assert response.data == {"detail": PLAN_NEEDED}
 
     def test_a_second_clip_cannot_be_attempted_either(self, on_trial):
         client, _session, world = on_trial
         url = reverse("learn-hazard-attempt", args=[world["other_clip"].slug])
 
-        assert client.post(url, {"clicks": [10.5]}, format="json").status_code == 404
+        response = client.post(url, {"clicks": [10.5]}, format="json")
+
+        assert response.status_code == 402
+        assert response.data == {"detail": PLAN_NEEDED}
 
     def test_only_the_trial_mock_test_is_listed(self, on_trial):
         client, _session, world = on_trial
@@ -103,16 +110,22 @@ class TestWhatStaysLocked:
 
         assert [exam["slug"] for exam in listed] == [world["exam"].slug]
 
-    def test_a_second_mock_test_is_not_found(self, on_trial):
+    def test_a_second_mock_test_asks_for_a_plan(self, on_trial):
         client, _session, world = on_trial
 
-        assert client.get(exam_url(world["other_exam"].slug)).status_code == 404
+        response = client.get(exam_url(world["other_exam"].slug))
+
+        assert response.status_code == 402
+        assert response.data == {"detail": PLAN_NEEDED}
 
     def test_a_second_mock_test_cannot_be_submitted(self, on_trial):
         client, _session, world = on_trial
         url = reverse("learn-exam-submit", args=[world["other_exam"].slug])
 
-        assert client.post(url, {"answers": {}}, format="json").status_code == 404
+        response = client.post(url, {"answers": {}}, format="json")
+
+        assert response.status_code == 402
+        assert response.data == {"detail": PLAN_NEEDED}
 
     def test_only_the_trial_ebook_chapter_comes_back(self, on_trial):
         client, _session, world = on_trial
@@ -188,7 +201,7 @@ class TestExpiry:
         client = as_guest(api, token)
 
         assert client.get(lesson_url(trial_world["lesson"].slug)).status_code == 402
-        assert client.get(clip_url(trial_world["clip"].slug)).status_code == 404
+        assert client.get(clip_url(trial_world["clip"].slug)).status_code == 402
         assert client.get(exam_url(trial_world["exam"].slug)).status_code == 402
         assert client.get(ebook_url(trial_world["ebook"].slug)).status_code == 402
 
