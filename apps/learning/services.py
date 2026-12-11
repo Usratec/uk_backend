@@ -1155,6 +1155,7 @@ def saved_result_of(attempt: MockAttempt) -> dict:
 
     saved.setdefault("questionsPassed", saved.get("passed", attempt.passed))
     saved.setdefault("hazardPassed", None)
+    saved["clips"] = [{"explanation": "", **clip} for clip in saved.get("clips") or []]
 
     return {
         **saved,
@@ -1727,6 +1728,9 @@ def student_view_of_clip(clip: HazardClip, stats: dict | None = None) -> dict:
 
     The hazard count and top score are also held back until the student has attempted the clip at
     least once (UK-227): topScore is five per hazard, so either field would give the count away.
+    The explanation is held back for the same reason — it describes the hazards, so reading it
+    beforehand would be reading the answer, exactly as a question's explanation waits for an
+    answer.
     """
     view = {
         "slug": clip.slug,
@@ -1743,6 +1747,7 @@ def student_view_of_clip(clip: HazardClip, stats: dict | None = None) -> dict:
         if stats["attempts"] > 0:
             view["hazards"] = clip.windows.count()
             view["topScore"] = clip.top_score
+            view["explanation"] = clip.explanation
     return view
 
 
@@ -1782,6 +1787,7 @@ def score_clip(clip: HazardClip, clicked_at: list[float]) -> dict:
         "voidReason": verdict.reason or None,
         # Revealed now the attempt is over, so the student can see what they missed and when.
         "hazards": hazards,
+        "explanation": clip.explanation,
     }
 
 

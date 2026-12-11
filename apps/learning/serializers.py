@@ -390,6 +390,14 @@ class HazardClipSerializer(serializers.Serializer):
             "the clip at least once, for the same reason as `hazards`."
         ),
     )
+    explanation = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text=(
+            "What the hazards were and why, or empty when staff have written none. Omitted until "
+            "you have attempted the clip at least once, for the same reason as `hazards`."
+        ),
+    )
     maxClicks = serializers.IntegerField(  # noqa: N815
         help_text="Clicking more often than this scores nothing, as in the real test."
     )
@@ -874,6 +882,10 @@ class ExamClipResultSerializer(serializers.Serializer):
         help_text="Why the clip was voided, or null when it counted.",
     )
     hazards = HazardResultSerializer(many=True, help_text="Every hazard, spotted or not, with its timing.")
+    explanation = serializers.CharField(
+        allow_blank=True,
+        help_text="What the hazards were and why, or empty when staff have written none.",
+    )
 
 
 class ExamStatisticsSerializer(serializers.Serializer):
@@ -1074,6 +1086,10 @@ class HazardAttemptResponseSerializer(serializers.Serializer):
         help_text="Why the attempt was voided, or null when it counted.",
     )
     hazards = HazardResultSerializer(many=True, help_text="Every hazard, spotted or not, with its timing.")
+    explanation = serializers.CharField(
+        allow_blank=True,
+        help_text="What the hazards were and why, or empty when staff have written none.",
+    )
 
 
 class TrialContentSerializer(serializers.Serializer):

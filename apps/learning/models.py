@@ -880,6 +880,10 @@ class HazardClip(PublishableModel, TimestampedModel):
     slug = models.SlugField(unique=True)
     title = models.CharField(max_length=160)
     description = models.CharField(max_length=300, blank=True)
+    explanation = models.TextField(
+        blank=True,
+        help_text="Shown with the score once the clip has finished, as a question's is after answering. Optional.",
+    )
     media = models.ForeignKey(
         "learning.MediaAsset",
         on_delete=models.PROTECT,
