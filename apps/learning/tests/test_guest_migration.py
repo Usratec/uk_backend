@@ -21,6 +21,7 @@ pytestmark = pytest.mark.django_db
 
 CLAIM_URL = reverse("learn-guest-claim")
 START_URL = reverse("learn-trial-start")
+STATUS_URL = reverse("learn-trial")
 
 
 def account(email: str = "sam@example.com") -> User:
@@ -296,6 +297,128 @@ class TestRunningItAgain:
 
         assert again.data["moved"]["lessons"] == 0
         assert again.data["moved"]["mockAttempts"] == 0
+
+    def test_the_second_run_still_reports_every_count(self, api, studied):
+        _session, token, _world = studied
+        user = account()
+        client = as_guest(sign_in(api, user), token)
+        client.post(CLAIM_URL)
+
+        again = client.post(CLAIM_URL)
+
+        assert set(again.data["moved"]) == set(migration_services.COUNTS)
+        assert set(again.data["kept"]) == set(migration_services.COUNTS)
+
+
+class TestARetryCannotEndTheTrial:
+    def test_a_second_claim_leaves_the_trial_running_to_its_original_deadline(self, api, part_way_through):
+        _session, token, _world = part_way_through
+        user = account()
+        client = as_guest(sign_in(api, user), token)
+        first = client.post(CLAIM_URL)
+
+        again = client.post(CLAIM_URL)
+
+        assert again.status_code == 200
+        assert again.data["claimed"] is True
+        assert again.data["trial"]["status"] == TrialStatus.ACTIVE
+        assert again.data["trial"]["expiresAt"] == first.data["trial"]["expiresAt"]
+        assert Trial.objects.get().expires_at == first.data["trial"]["expiresAt"]
+
+    def test_the_trial_the_learner_asks_about_afterwards_is_still_running(self, api, part_way_through):
+        _session, token, _world = part_way_through
+        user = account()
+        client = as_guest(sign_in(api, user), token)
+        first = client.post(CLAIM_URL)
+
+        client.post(CLAIM_URL)
+
+        state = client.get(STATUS_URL).data
+        assert state["status"] == TrialStatus.ACTIVE
+        assert state["expiresAt"] == first.data["trial"]["expiresAt"]
+        assert trial.active_trial(user) is not None
+
+    def test_the_trial_lesson_still_opens_after_a_retry(self, api, part_way_through):
+        _session, token, world = part_way_through
+        user = account()
+        client = as_guest(sign_in(api, user), token)
+        client.post(CLAIM_URL)
+
+        client.post(CLAIM_URL)
+
+        assert client.get(reverse("learn-lesson", args=[world["lesson"].slug])).status_code == 200
+
+    def test_claiming_over_and_over_changes_nothing(self, api, part_way_through):
+        _session, token, _world = part_way_through
+        user = account()
+        client = as_guest(sign_in(api, user), token)
+        client.post(CLAIM_URL)
+        deadline = Trial.objects.get().expires_at
+
+        for _ in range(4):
+            assert client.post(CLAIM_URL).status_code == 200
+
+        assert Trial.objects.count() == 1
+        assert Trial.objects.get().expires_at == deadline
+        assert trial.active_trial(user) is not None
+        assert LessonProgress.objects.filter(student=user).count() == 1
+
+    def test_a_retry_does_not_reopen_a_trial_the_claim_closed(self, api, part_way_through):
+        _session, token, _world = part_way_through
+        user = account()
+        theirs = expire(
+            Trial.objects.create(user=user, started_at=timezone.now(), expires_at=timezone.now() + TRIAL_DURATION)
+        )
+        client = as_guest(sign_in(api, user), token)
+        client.post(CLAIM_URL)
+        closed_at = Trial.objects.exclude(pk=theirs.pk).get().expires_at
+
+        again = client.post(CLAIM_URL)
+
+        assert again.data["trial"]["status"] == TrialStatus.EXPIRED
+        assert Trial.objects.exclude(pk=theirs.pk).get().expires_at == closed_at
+        assert trial.active_trial(user) is None
+
+    def test_a_retry_leaves_an_account_s_own_running_trial_alone(self, api, part_way_through):
+        _session, token, _world = part_way_through
+        user = account()
+        now = timezone.now()
+        theirs = Trial.objects.create(user=user, started_at=now, expires_at=now + TRIAL_DURATION)
+        client = as_guest(sign_in(api, user), token)
+        client.post(CLAIM_URL)
+
+        client.post(CLAIM_URL)
+
+        theirs.refresh_from_db()
+        assert theirs.expires_at == now + TRIAL_DURATION
+        assert theirs.is_active
+
+    def test_a_guest_who_never_started_a_trial_is_given_none_by_retrying(self, api, guest):
+        session, token = guest
+        user = account()
+        client = as_guest(sign_in(api, user), token)
+
+        client.post(CLAIM_URL)
+        client.post(CLAIM_URL)
+
+        assert Trial.objects.count() == 0
+        session.refresh_from_db()
+        assert session.claimed_by == user
+
+    def test_a_retry_by_another_account_is_still_refused(self, api, part_way_through):
+        _session, token, _world = part_way_through
+        first = account("first@example.com")
+        second = account("second@example.com")
+        as_guest(sign_in(api, first), token).post(CLAIM_URL)
+        deadline = Trial.objects.get().expires_at
+
+        api.force_authenticate(user=second)
+        response = as_guest(api, token).post(CLAIM_URL)
+
+        assert response.status_code == 409
+        assert Trial.objects.get().expires_at == deadline
+        assert trial.active_trial(first) is not None
+        assert trial.active_trial(second) is None
 
 
 class TestOneSessionOneAccount:

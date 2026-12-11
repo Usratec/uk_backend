@@ -62,11 +62,11 @@ def _touch(session: GuestSession) -> None:
 
 
 @transaction.atomic
-def claim(*, guest: GuestSession, user: User) -> GuestSession:
+def claim(*, guest: GuestSession, user: User) -> tuple[GuestSession, bool]:
     locked = GuestSession.objects.select_for_update().get(pk=guest.pk)
 
     if locked.claimed_by_id == user.pk:
-        return locked
+        return locked, False
     if locked.claimed_by_id is not None:
         raise AlreadyClaimedError
 
@@ -74,4 +74,4 @@ def claim(*, guest: GuestSession, user: User) -> GuestSession:
     locked.claimed_at = timezone.now()
     locked.save(update_fields=["claimed_by", "claimed_at", "updated_at"])
     logger.info("Guest session %s was claimed by user %s", locked.pk, user.pk)
-    return locked
+    return locked, True
