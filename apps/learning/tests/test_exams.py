@@ -12,7 +12,7 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.core.models import PublishStatus
 from apps.learning import services
-from apps.learning.models import ExamKind, HazardAttempt, MockAttempt, PracticeExam
+from apps.learning.models import ExamKind, HazardAttempt, HazardClip, MockAttempt, PracticeExam
 from apps.learning.tests.conftest import sign_in, uploaded_image
 
 pytestmark = pytest.mark.django_db
@@ -510,6 +510,47 @@ class TestMarkingTheClips:
         assert reported["country-lane"]["hazards"][0]["spotted"] is True
         assert reported["school-run"]["hazards"][0]["spotted"] is False
         assert reported["school-run"]["hazards"][0]["startsAt"] == 10.0
+
+    def test_every_clip_is_reported_back_with_its_own_explanation(self, api, student, mock_with_clips):
+        for slug, explanation in (("country-lane", "The cyclist pulls out."), ("school-run", "A child steps out.")):
+            HazardClip.objects.filter(slug=slug).update(explanation=explanation)
+
+        response = self.submit(api, student(), mock_with_clips, clicks={"country-lane": [10.0]})
+
+        reported = {clip["slug"]: clip for clip in response.data["clips"]}
+        assert reported["country-lane"]["explanation"] == "The cyclist pulls out."
+        assert reported["school-run"]["explanation"] == "A child steps out."
+
+    def test_a_clip_without_one_is_reported_back_exactly_as_before(self, api, student, mock_with_clips):
+        HazardClip.objects.filter(slug="country-lane").update(explanation="The cyclist pulls out.")
+
+        response = self.submit(api, student(), mock_with_clips, clicks={"country-lane": [10.0]})
+
+        reported = {clip["slug"]: clip for clip in response.data["clips"]}
+        assert reported["school-run"]["explanation"] == ""
+        assert reported["school-run"]["score"] == 0
+        assert response.data["hazardTotalScore"] == 5
+
+    def test_the_explanations_are_kept_with_the_sitting(self, api, student, mock_with_clips):
+        HazardClip.objects.filter(slug="country-lane").update(explanation="The cyclist pulls out.")
+        self.submit(api, student(), mock_with_clips, clicks={"country-lane": [10.0]})
+
+        saved = services.saved_result_of(MockAttempt.objects.get())
+
+        reported = {clip["slug"]: clip for clip in saved["clips"]}
+        assert reported["country-lane"]["explanation"] == "The cyclist pulls out."
+        assert reported["school-run"]["explanation"] == ""
+
+    def test_a_sitting_recorded_before_explanations_existed_still_reads(self, api, student, mock_with_clips):
+        self.submit(api, student(), mock_with_clips, clicks={"country-lane": [10.0]})
+        attempt = MockAttempt.objects.get()
+        for clip in attempt.result["clips"]:
+            clip.pop("explanation")
+        attempt.save(update_fields=["result"])
+
+        saved = services.saved_result_of(attempt)
+
+        assert all(clip["explanation"] == "" for clip in saved["clips"])
 
     def test_clicks_for_a_clip_outside_the_test_are_ignored(self, api, student, mock_with_clips):
         response = self.submit(

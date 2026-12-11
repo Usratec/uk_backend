@@ -35,7 +35,7 @@ from django.utils.text import slugify
 from apps.catalog.models import Feature
 from apps.core import images
 from apps.core.fields import SanitizedFileField, SanitizedImageField
-from apps.core.models import PublishableModel, TimestampedModel
+from apps.core.models import DeletableModel, PublishableModel, TimestampedModel
 from apps.core.uploads import DOCUMENT_TYPES, RASTER_IMAGE_TYPES, VIDEO_TYPES, require_upload
 from apps.learning import html
 
@@ -468,7 +468,16 @@ class QuestionType(models.TextChoices):
     IMAGE = "image", "Road sign answers"
 
 
-class Question(PublishableModel, TimestampedModel):
+class QuestionUsage(models.TextChoices):
+    PRACTICE = "practice", "Practice"
+    MOCK = "mock", "Mock tests"
+    BOTH = "both", "Both"
+
+
+QUESTION_PRACTICE_USAGES = (QuestionUsage.PRACTICE, QuestionUsage.BOTH)
+
+
+class Question(PublishableModel, DeletableModel, TimestampedModel):
     """A question in the bank.
 
     Questions live in one bank and are referred to wherever they are used — in a subchapter, in a
@@ -476,15 +485,27 @@ class Question(PublishableModel, TimestampedModel):
     place at once.
 
     Which package a question belongs to follows from its chapter, so there is no separate gate
-    here to fall out of step with the material it is testing.
+    here to fall out of step with the material it is testing. A question with no chapter carries
+    no gate either, and is reachable only where staff chose it by hand — in an exam or a lesson.
     """
 
     key = models.SlugField(unique=True, help_text="How content and bookmarks refer to this question.")
     chapter = models.ForeignKey(
         Chapter,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="questions",
-        help_text="The area this question belongs to. Students practise and are scored by it.",
+        help_text="The area this question belongs to. Students practise and are scored by it. "
+        "Leave it empty for a question written for exams alone.",
+    )
+    usage = models.CharField(
+        max_length=10,
+        choices=QuestionUsage.choices,
+        default=QuestionUsage.PRACTICE,
+        help_text="Where students can meet this question. 'Practice' and 'Both' put it in its "
+        "chapter's practice section; 'Mock tests' keeps it out of practice. Any of them can be "
+        "put in an exam by hand. A question with no chapter never appears in practice.",
     )
     question_type = models.CharField("type", max_length=10, choices=QuestionType.choices, default=QuestionType.SINGLE)
     prompt = models.TextField(help_text="The question itself.")
@@ -579,7 +600,7 @@ class ExamKind(models.TextChoices):
     MOCK = "mock", "Mock test"
 
 
-class PracticeExam(PublishableModel, TimestampedModel):
+class PracticeExam(PublishableModel, DeletableModel, TimestampedModel):
     slug = models.SlugField(unique=True)
     title = models.CharField(max_length=160)
     description = models.CharField(max_length=300, blank=True)
@@ -855,9 +876,9 @@ class HazardClipUsage(models.TextChoices):
     BOTH = "both", "Both"
 
 
-PRACTICE_USAGES = frozenset({HazardClipUsage.PRACTICE, HazardClipUsage.BOTH})
+CLIP_PRACTICE_USAGES = frozenset({HazardClipUsage.PRACTICE, HazardClipUsage.BOTH})
 
-MOCK_USAGES = frozenset({HazardClipUsage.MOCK, HazardClipUsage.BOTH})
+CLIP_MOCK_USAGES = frozenset({HazardClipUsage.MOCK, HazardClipUsage.BOTH})
 
 
 class HazardClip(PublishableModel, TimestampedModel):
@@ -870,6 +891,10 @@ class HazardClip(PublishableModel, TimestampedModel):
     slug = models.SlugField(unique=True)
     title = models.CharField(max_length=160)
     description = models.CharField(max_length=300, blank=True)
+    explanation = models.TextField(
+        blank=True,
+        help_text="Shown with the score once the clip has finished, as a question's is after answering. Optional.",
+    )
     media = models.ForeignKey(
         "learning.MediaAsset",
         on_delete=models.PROTECT,
@@ -929,11 +954,11 @@ class HazardClip(PublishableModel, TimestampedModel):
 
     @property
     def in_practice(self) -> bool:
-        return self.usage in PRACTICE_USAGES
+        return self.usage in CLIP_PRACTICE_USAGES
 
     @property
     def in_mock_tests(self) -> bool:
-        return self.usage in MOCK_USAGES
+        return self.usage in CLIP_MOCK_USAGES
 
     @property
     def top_score(self) -> int:

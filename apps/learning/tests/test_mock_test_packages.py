@@ -183,7 +183,7 @@ class TestWhatItDoesNotOpen:
         learner = sign_in(api, mock_learner)
 
         assert learner.get(reverse("learn-hazard-clips")).status_code == 402
-        assert learner.get(reverse("learn-hazard-clip", args=[clip.slug])).status_code == 404
+        assert learner.get(reverse("learn-hazard-clip", args=[clip.slug])).status_code == 402
 
     def test_the_topic_list_reads_as_it_does_for_somebody_without_a_plan(self, api, mock_learner, published_tree):
         """The catalogue stays browsable, but nothing in it is opened by mock tests."""

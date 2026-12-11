@@ -161,7 +161,8 @@ def could_practise(
     if not covering:
         return False
 
-    required = {package.pk for package in question.chapter.only_for_packages.all()}
+    chapter = question.chapter
+    required = {package.pk for package in chapter.only_for_packages.all()} if chapter is not None else set()
     return not required or bool(required & covering)
 
 

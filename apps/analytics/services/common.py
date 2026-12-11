@@ -39,6 +39,10 @@ def by_students(queryset: QuerySet) -> QuerySet:
     return queryset.filter(student__is_staff=False, student__is_superuser=False)
 
 
+def in_a_chapter(attempts: QuerySet) -> QuerySet:
+    return attempts.exclude(question__chapter__isnull=True)
+
+
 def orders(filters) -> QuerySet[Order]:
     queryset = Order.objects.all()
     if filters.package_id:

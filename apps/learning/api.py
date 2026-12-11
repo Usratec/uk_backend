@@ -583,7 +583,7 @@ class PracticeSetView(APIView):
         mode = request.query_params.get("mode", "random")
         count = _count_from(request.query_params.get("count"))
 
-        questions = services.live(
+        questions = services.practisable(
             Question.objects.select_related("chapter", "media_sign", "media_image").prefetch_related(
                 "options__sign", "options__image"
             )
@@ -782,7 +782,7 @@ class AnswerView(APIView):
         submitted.is_valid(raise_exception=True)
 
         question = (
-            services.live(Question.objects.prefetch_related("options__sign", "options__image"))
+            services.practisable(Question.objects.prefetch_related("options__sign", "options__image"))
             .filter(pk=submitted.validated_data["questionId"])
             .first()
         )
@@ -841,9 +841,8 @@ def _wholly_included(student, exam: PracticeExam) -> tuple[bool, list]:
     return len(asked) == included, asked
 
 
-def exam_for(student, slug: str) -> PracticeExam | None:
-    exams = services.live(PracticeExam.objects.all())
-    return reachable(student, exams, trial_content.TrialContent.exams).filter(slug=slug).first()
+def exam_for(slug: str) -> PracticeExam | None:
+    return services.live(PracticeExam.objects.all()).filter(slug=slug).first()
 
 
 def _may_use_exam(student, exam: PracticeExam) -> tuple[bool, list]:
@@ -851,6 +850,8 @@ def _may_use_exam(student, exam: PracticeExam) -> tuple[bool, list]:
 
     Mock-test packages open real mock papers only. Practice exams are a separate product.
     """
+    if beyond_the_trial(student, exam):
+        return False, []
     if entitlements.exams_from_mock_tests_only(student) and exam.kind != ExamKind.MOCK:
         return False, []
     return _wholly_included(student, exam)
@@ -913,7 +914,7 @@ class ExamDetailView(APIView):
         if not entitlements.grants_feature(student, Feature.EXAMS):
             return plan_needed()
 
-        exam = exam_for(student, slug)
+        exam = exam_for(slug)
         if exam is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -959,7 +960,7 @@ class ExamSubmitView(APIView):
         if not entitlements.grants_feature(student, Feature.EXAMS):
             return plan_needed()
 
-        exam = exam_for(student, slug)
+        exam = exam_for(slug)
         if exam is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -1011,7 +1012,7 @@ class ExamAttemptListView(APIView):
         if not entitlements.has_feature(student, Feature.EXAMS):
             return plan_needed()
 
-        exam = exam_for(student, slug)
+        exam = exam_for(slug)
         if exam is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -1206,18 +1207,21 @@ class HazardClipView(APIView):
     @extend_schema(operation_id="getHazardClip", summary="Watch a hazard clip", responses={200: HazardClipSerializer})
     def get(self, request: Request, slug: str) -> Response:
         student = learner_in(request)
-        clip = self._find(student, slug)
+        if not entitlements.grants_feature(student, Feature.HAZARD):
+            return plan_needed()
+
+        clip = self._find(slug)
         if clip is None:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+            return _not_found()
+        if beyond_the_trial(student, clip):
+            return plan_needed()
+
         stats = trial_progress.hazard_stats_for(student, [clip])
         return Response(services.student_view_of_clip(clip, stats[clip.pk]))
 
-    def _find(self, student, slug: str):
-        if not entitlements.grants_feature(student, Feature.HAZARD):
-            return None
+    def _find(self, slug: str):
         clips = HazardClip.objects.select_related("media").prefetch_related("windows", "media__subtitles")
-        live = services.for_practice(services.live(clips))
-        return reachable(student, live, trial_content.TrialContent.clips).filter(slug=slug).first()
+        return services.watchable(services.live(clips)).filter(slug=slug).first()
 
 
 class HazardAttemptView(APIView):
@@ -1236,10 +1240,12 @@ class HazardAttemptView(APIView):
         if not entitlements.grants_feature(student, Feature.HAZARD):
             return plan_needed()
 
-        clips = services.for_practice(services.live(HazardClip.objects.prefetch_related("windows")))
-        clip = reachable(student, clips, trial_content.TrialContent.clips).filter(slug=slug).first()
+        clips = services.watchable(services.live(HazardClip.objects.prefetch_related("windows")))
+        clip = clips.filter(slug=slug).first()
         if clip is None:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+            return _not_found()
+        if beyond_the_trial(student, clip):
+            return plan_needed()
 
         attempt = HazardAttemptRequestSerializer(data=request.data)
         attempt.is_valid(raise_exception=True)

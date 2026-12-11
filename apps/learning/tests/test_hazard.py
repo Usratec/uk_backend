@@ -257,7 +257,14 @@ class TestTidyingUpWhatWasSubmitted:
 
         result = services.score_clip(bare, [1.0, 400.0])
 
-        assert result == {"score": 0, "topScore": 0, "voided": False, "voidReason": None, "hazards": []}
+        assert result == {
+            "score": 0,
+            "topScore": 0,
+            "voided": False,
+            "voidReason": None,
+            "hazards": [],
+            "explanation": "",
+        }
 
 
 class TestTheClipsLength:
@@ -655,6 +662,187 @@ class TestHowTheStudentHasDoneOnAClip:
         assert "startsAt" not in str(response.data)
 
 
+class TestTheExplanation:
+    def test_a_clip_has_none_until_staff_write_one(self, clip):
+        assert clip.explanation == ""
+
+    def test_staff_can_write_one(self, clip):
+        clip.explanation = "The cyclist is hidden by the parked van until the last moment."
+        clip.save(update_fields=["explanation"])
+        clip.refresh_from_db()
+
+        assert clip.explanation == "The cyclist is hidden by the parked van until the last moment."
+
+    def test_an_untried_clip_does_not_carry_it(self, clip):
+        clip.explanation = "The cyclist pulls out from behind the van."
+        view = services.student_view_of_clip(clip, {"attempts": 0, "bestScore": None})
+
+        assert "explanation" not in view
+
+    def test_a_clip_inside_a_lesson_or_a_paper_does_not_carry_it_either(self, clip):
+        clip.explanation = "The cyclist pulls out from behind the van."
+
+        assert "explanation" not in services.student_view_of_clip(clip)
+
+    def test_an_attempted_clip_carries_it(self, clip):
+        clip.explanation = "The cyclist pulls out from behind the van."
+        view = services.student_view_of_clip(clip, {"attempts": 1, "bestScore": 3})
+
+        assert view["explanation"] == "The cyclist pulls out from behind the van."
+
+    def test_an_attempted_clip_without_one_carries_an_empty_string(self, clip):
+        assert services.student_view_of_clip(clip, {"attempts": 1, "bestScore": 3})["explanation"] == ""
+
+    def test_the_score_comes_back_with_it(self, clip):
+        clip.explanation = "The cyclist pulls out from behind the van."
+
+        assert services.score_clip(clip, [10.5])["explanation"] == "The cyclist pulls out from behind the van."
+
+    def test_a_clip_without_one_scores_exactly_as_before(self, clip):
+        result = services.score_clip(clip, [10.5])
+
+        assert result["explanation"] == ""
+        assert (result["score"], result["voided"], result["voidReason"]) == (5, False, None)
+
+    def test_a_voided_attempt_still_explains_the_clip(self, clip):
+        clip.explanation = "The cyclist pulls out from behind the van."
+
+        result = services.score_clip(clip, [float(n) / 10 for n in range(160)])
+
+        assert result["voided"] is True
+        assert result["explanation"] == "The cyclist pulls out from behind the van."
+
+    def test_submitting_an_attempt_answers_with_it(self, api, student, live_clip):
+        live_clip.explanation = "The cyclist pulls out from behind the van."
+        live_clip.save(update_fields=["explanation"])
+
+        response = sign_in(api, student()).post(attempt_url("country-lane"), {"clicks": [10.5]}, format="json")
+
+        assert response.status_code == 200
+        assert response.data["explanation"] == "The cyclist pulls out from behind the van."
+
+    def test_an_attempt_at_a_clip_without_one_answers_with_an_empty_string(self, api, student, live_clip):
+        response = sign_in(api, student()).post(attempt_url("country-lane"), {"clicks": [10.5]}, format="json")
+
+        assert response.status_code == 200
+        assert response.data["explanation"] == ""
+
+    def test_the_practice_list_carries_it_once_the_clip_has_been_attempted(self, api, student, live_clip):
+        live_clip.explanation = "The cyclist pulls out from behind the van."
+        live_clip.save(update_fields=["explanation"])
+        learner = sign_in(api, student())
+
+        before = learner.get(CLIPS_URL).data["clips"][0]
+        learner.post(attempt_url("country-lane"), {"clicks": [10.5]}, format="json")
+        after = learner.get(CLIPS_URL).data["clips"][0]
+
+        assert "explanation" not in before
+        assert after["explanation"] == "The cyclist pulls out from behind the van."
+
+    def test_opening_one_attempted_clip_carries_it(self, api, student, live_clip):
+        live_clip.explanation = "The cyclist pulls out from behind the van."
+        live_clip.save(update_fields=["explanation"])
+        learner = sign_in(api, student())
+        learner.post(attempt_url("country-lane"), {"clicks": [10.5]}, format="json")
+
+        response = learner.get(clip_url("country-lane"))
+
+        assert response.data["explanation"] == "The cyclist pulls out from behind the van."
+
+    def test_it_never_gives_the_timings_away(self, api, student, live_clip):
+        live_clip.explanation = "The cyclist pulls out from behind the van."
+        live_clip.save(update_fields=["explanation"])
+        learner = sign_in(api, student())
+        learner.post(attempt_url("country-lane"), {"clicks": [10.5]}, format="json")
+
+        response = learner.get(CLIPS_URL)
+
+        assert "startsAt" not in str(response.data)
+
+
+class TestManagingTheExplanationInTheAdmin:
+    def change_url(self, clip) -> str:
+        return reverse("admin:learning_hazardclip_change", args=[clip.pk])
+
+    def test_the_form_offers_an_explanation_field(self, editor_client, clip):
+        page = editor_client.get(self.change_url(clip)).content.decode()
+
+        assert 'name="explanation"' in page
+
+    def test_an_editor_can_add_one(self, editor_client, clip):
+        response = editor_client.post(
+            self.change_url(clip),
+            clip_form(clip, explanation="The cyclist pulls out from behind the van."),
+            follow=True,
+        )
+
+        assert response.status_code == 200
+        clip.refresh_from_db()
+        assert clip.explanation == "The cyclist pulls out from behind the van."
+
+    def test_an_editor_can_edit_one(self, editor_client, clip):
+        clip.explanation = "First attempt at wording it."
+        clip.save(update_fields=["explanation"])
+
+        editor_client.post(self.change_url(clip), clip_form(clip, explanation="Clearer wording."), follow=True)
+
+        clip.refresh_from_db()
+        assert clip.explanation == "Clearer wording."
+
+    def test_an_editor_can_clear_one(self, editor_client, clip):
+        clip.explanation = "Written by mistake."
+        clip.save(update_fields=["explanation"])
+
+        editor_client.post(self.change_url(clip), clip_form(clip, explanation=""), follow=True)
+
+        clip.refresh_from_db()
+        assert clip.explanation == ""
+
+    def test_a_clip_saves_without_one(self, editor_client, clip):
+        response = editor_client.post(self.change_url(clip), clip_form(clip), follow=True)
+
+        assert response.status_code == 200
+        clip.refresh_from_db()
+        assert clip.explanation == ""
+
+    def test_writing_one_leaves_the_hazards_alone(self, editor_client, clip):
+        editor_client.post(self.change_url(clip), clip_form(clip, explanation="The cyclist pulls out."))
+
+        assert clip.windows.count() == 1
+        assert clip.windows.get().label == "Cyclist pulls out"
+
+    def test_a_new_clip_can_be_created_with_one(self, editor_client, clip_video):
+        response = editor_client.post(
+            reverse("admin:learning_hazardclip_add"),
+            {
+                "title": "School run",
+                "slug": "school-run",
+                "description": "",
+                "explanation": "A child steps out between the parked cars.",
+                "media": clip_video.pk,
+                "max_clicks": 15,
+                "duration_seconds": "",
+                "order": 0,
+                "usage": HazardClipUsage.MOCK,
+                "publish_from": "",
+                "windows-TOTAL_FORMS": "0",
+                "windows-INITIAL_FORMS": "0",
+                "windows-MIN_NUM_FORMS": "0",
+                "windows-MAX_NUM_FORMS": "1000",
+            },
+            follow=True,
+        )
+
+        assert response.status_code == 200
+        created = HazardClip.objects.get(slug="school-run")
+        assert created.explanation == "A child steps out between the parked cars."
+
+    def test_the_form_says_when_students_see_it(self, editor_client, clip):
+        page = editor_client.get(self.change_url(clip)).content.decode()
+
+        assert "once the clip has finished" in page
+
+
 class TestHazardMaterialInLessons:
     def test_a_hazard_item_is_served_as_a_hazard_block(self, subchapter, live_clip):
         item = LearningContent.objects.create(
@@ -875,6 +1063,7 @@ def clip_form(clip, **overrides) -> dict:
         "title": clip.title,
         "slug": clip.slug,
         "description": clip.description,
+        "explanation": clip.explanation,
         "media": clip.media_id,
         "max_clicks": clip.max_clicks,
         "duration_seconds": "" if clip.duration_seconds is None else str(clip.duration_seconds),

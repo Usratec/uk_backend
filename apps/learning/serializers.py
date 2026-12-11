@@ -112,7 +112,11 @@ class StudentQuestionSerializer(serializers.Serializer):
 
     id = serializers.IntegerField(help_text="Send this as `questionId` when answering.")
     key = serializers.SlugField(help_text="How lesson blocks refer to this question.")
-    topic = serializers.SlugField(help_text="The slug of the chapter it belongs to.")
+    topic = serializers.SlugField(
+        allow_null=True,
+        help_text="The slug of the chapter it belongs to, or null for a question written for "
+        "exams alone, which belongs to none.",
+    )
     type = serializers.ChoiceField(choices=QuestionType.choices)
     prompt = serializers.CharField()
     media = QuestionMediaSerializer(allow_null=True)
@@ -384,6 +388,14 @@ class HazardClipSerializer(serializers.Serializer):
         help_text=(
             "The most this clip can score: five per hazard. Omitted until you have attempted "
             "the clip at least once, for the same reason as `hazards`."
+        ),
+    )
+    explanation = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text=(
+            "What the hazards were and why, or empty when staff have written none. Omitted until "
+            "you have attempted the clip at least once, for the same reason as `hazards`."
         ),
     )
     maxClicks = serializers.IntegerField(  # noqa: N815
@@ -870,6 +882,10 @@ class ExamClipResultSerializer(serializers.Serializer):
         help_text="Why the clip was voided, or null when it counted.",
     )
     hazards = HazardResultSerializer(many=True, help_text="Every hazard, spotted or not, with its timing.")
+    explanation = serializers.CharField(
+        allow_blank=True,
+        help_text="What the hazards were and why, or empty when staff have written none.",
+    )
 
 
 class ExamStatisticsSerializer(serializers.Serializer):
@@ -1070,6 +1086,10 @@ class HazardAttemptResponseSerializer(serializers.Serializer):
         help_text="Why the attempt was voided, or null when it counted.",
     )
     hazards = HazardResultSerializer(many=True, help_text="Every hazard, spotted or not, with its timing.")
+    explanation = serializers.CharField(
+        allow_blank=True,
+        help_text="What the hazards were and why, or empty when staff have written none.",
+    )
 
 
 class TrialContentSerializer(serializers.Serializer):

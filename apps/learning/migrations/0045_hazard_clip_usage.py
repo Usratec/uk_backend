@@ -9,7 +9,7 @@ def keep_existing_clips_in_practice_and_tests(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("learning", "0040_guest_trial_progress"),
+        ("learning", "0044_hazard_clip_explanation"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

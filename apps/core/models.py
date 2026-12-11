@@ -81,6 +81,23 @@ class PublishableModel(models.Model):
         return self.publish_from <= (at or timezone.now())
 
 
+class DeletableModel(models.Model):
+    deleted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text="When staff deleted it. Deleted content is hidden everywhere but kept, so "
+        "students' attempts and results still have the content they were marked against.",
+    )
+
+    class Meta:
+        abstract = True
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.deleted_at is not None
+
+
 class AuditEvent(models.Model):
     """A record of one change a staff member made to somebody else's data.
 

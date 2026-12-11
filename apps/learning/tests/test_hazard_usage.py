@@ -22,7 +22,7 @@ ALL_USAGES = [HazardClipUsage.PRACTICE, HazardClipUsage.MOCK, HazardClipUsage.BO
 
 
 def backfill() -> None:
-    migration = import_module("apps.learning.migrations.0041_hazard_clip_usage")
+    migration = import_module("apps.learning.migrations.0045_hazard_clip_usage")
     migration.keep_existing_clips_in_practice_and_tests(app_registry, None)
 
 
@@ -48,6 +48,7 @@ def clip_form(clip: HazardClip, **overrides) -> dict:
         "title": clip.title,
         "slug": clip.slug,
         "description": clip.description,
+        "explanation": clip.explanation,
         "media": clip.media_id,
         "max_clicks": clip.max_clicks,
         "duration_seconds": "",
@@ -76,6 +77,7 @@ def new_clip_form(media_id: int, usage: str, slug: str = "new-lane") -> dict:
         "title": slug.replace("-", " ").title(),
         "slug": slug,
         "description": "",
+        "explanation": "",
         "media": media_id,
         "max_clicks": 15,
         "duration_seconds": "",

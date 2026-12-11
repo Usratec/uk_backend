@@ -62,7 +62,7 @@ ERROR_CODES = tuple(MESSAGES)
 
 
 def practice_questions(student, at=None):
-    questions = services.live(
+    questions = services.practisable(
         Question.objects.select_related("chapter", "media_sign", "media_image", "learn_more").prefetch_related(
             "options__sign", "options__image"
         ),

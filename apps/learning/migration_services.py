@@ -26,10 +26,18 @@ class Moved:
         return sum(self.kept.values())
 
 
+def _nothing_to_do() -> Moved:
+    return Moved(moved=dict.fromkeys(COUNTS, 0), kept=dict.fromkeys(COUNTS, 0))
+
+
 def migrate(*, guest: GuestSession, user: User) -> Moved:
     with transaction.atomic():
         spent = trial.has_consumed(user)
-        guest_services.claim(guest=guest, user=user)
+        _session, claimed_now = guest_services.claim(guest=guest, user=user)
+        if not claimed_now:
+            logger.info("Guest %s had already been claimed by user %s, so this claim moved nothing", guest.pk, user.pk)
+            return _nothing_to_do()
+
         if spent:
             trial.close(guest)
 

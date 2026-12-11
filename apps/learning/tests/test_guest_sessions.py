@@ -53,11 +53,13 @@ class TestClaiming:
         session, _token = guest_services.start()
         user = account()
 
-        first_claim = guest_services.claim(guest=session, user=user).claimed_at
-        second_claim = guest_services.claim(guest=session, user=user).claimed_at
+        first, claimed_now = guest_services.claim(guest=session, user=user)
+        second, claimed_again = guest_services.claim(guest=session, user=user)
 
-        assert first_claim is not None
-        assert second_claim == first_claim
+        assert first.claimed_at is not None
+        assert second.claimed_at == first.claimed_at
+        assert claimed_now is True
+        assert claimed_again is False
 
     def test_a_second_account_is_refused(self):
         session, _token = guest_services.start()
