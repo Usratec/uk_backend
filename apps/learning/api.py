@@ -583,7 +583,7 @@ class PracticeSetView(APIView):
         mode = request.query_params.get("mode", "random")
         count = _count_from(request.query_params.get("count"))
 
-        questions = services.live(
+        questions = services.practisable(
             Question.objects.select_related("chapter", "media_sign", "media_image").prefetch_related(
                 "options__sign", "options__image"
             )
@@ -782,7 +782,7 @@ class AnswerView(APIView):
         submitted.is_valid(raise_exception=True)
 
         question = (
-            services.live(Question.objects.prefetch_related("options__sign", "options__image"))
+            services.practisable(Question.objects.prefetch_related("options__sign", "options__image"))
             .filter(pk=submitted.validated_data["questionId"])
             .first()
         )

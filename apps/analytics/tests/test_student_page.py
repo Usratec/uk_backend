@@ -579,3 +579,26 @@ class TestSearch:
 
         assert response.status_code == 200
         assert "No student matches" in response.content.decode()
+
+
+class TestQuestionsWithNoChapter:
+    def test_a_mock_answer_to_one_does_not_become_a_nameless_weak_area(self, student):
+        chapter = make_chapter("both", "Road signs", 1)
+        loose = Question.objects.create(key="exam-only", prompt="Exam only?", status=PublishStatus.PUBLISHED)
+        in_chapter = make_question(chapter, "q1")
+        learning_services.record_sitting(student, make_exam("mock-1"), mock_result(loose, 4, correct=False))
+        learning_services.record_sitting(student, make_exam("mock-2"), mock_result(in_chapter, 4, correct=False))
+
+        areas = page(student)["weak_areas"]
+
+        assert [area["label"] for area in areas] == ["Mock tests: Road signs"]
+
+    def test_the_page_opens_when_every_answer_was_to_one(self, student):
+        loose = Question.objects.create(key="exam-only", prompt="Exam only?", status=PublishStatus.PUBLISHED)
+        learning_services.record_sitting(student, make_exam("mock-1"), mock_result(loose, 4, correct=False))
+        answer(student, loose, correct=False)
+
+        profile = page(student)
+
+        assert profile["weak_areas"] == []
+        assert profile["practice_by_chapter"] == []

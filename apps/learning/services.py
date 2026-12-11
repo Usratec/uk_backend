@@ -22,6 +22,7 @@ from apps.core.models import DeletableModel, PublishStatus
 from apps.learning import hazard_detection, html
 from apps.learning.models import (
     AVAILABLE_CONTENT_TYPES,
+    QUESTION_PRACTICE_USAGES,
     Chapter,
     ContentType,
     Ebook,
@@ -41,6 +42,7 @@ from apps.learning.models import (
     Question,
     QuestionAttempt,
     QuestionType,
+    QuestionUsage,
     SavedQuestion,
     Sign,
     Subchapter,
@@ -88,6 +90,11 @@ def live(queryset, at=None):
     if issubclass(queryset.model, DeletableModel):
         showing = showing.filter(deleted_at__isnull=True)
     return showing
+
+
+def practisable(queryset=None, at=None):
+    questions = Question.objects.all() if queryset is None else queryset
+    return live(questions, at).filter(chapter__isnull=False, usage__in=QUESTION_PRACTICE_USAGES)
 
 
 def live_subchapters(queryset=None, at=None):
@@ -310,6 +317,18 @@ def warnings_about(instance) -> list[str]:
     if isinstance(instance, Subchapter):
         if not live_content_of(instance).exists():
             return ["Nothing in this subchapter is published yet, so students will see it empty."]
+    if isinstance(instance, Question):
+        chapter = instance.chapter
+        if chapter is None:
+            return [
+                "This question belongs to no chapter, so it will not appear in practice. "
+                "It can still be put in an exam or a lesson by hand."
+            ]
+        if instance.usage == QuestionUsage.MOCK:
+            return [
+                "This question is set to mock tests only, so it will not appear in "
+                f"'{chapter.title}' practice. It can still be put in an exam by hand."
+            ]
     if isinstance(instance, PracticeExam):
         if instance.hazard_pass_mark is None and instance.hazard_clips.exists():
             if not instance.questions.exists():
@@ -524,7 +543,7 @@ def delete_permission_for(instance) -> str:
 def delete_content(*, actor, instance, reason: str = ""):
     require_permission(actor, delete_permission_for(instance))
 
-    locked = type(instance).objects.select_for_update().filter(pk=instance.pk).first()
+    locked = type(instance).objects.order_by().select_for_update().filter(pk=instance.pk).first()
     if locked is None or locked.is_deleted:
         return locked or instance
 
@@ -958,7 +977,7 @@ def student_view_of_question(question: Question) -> dict:
     return {
         "id": question.pk,
         "key": question.key,
-        "topic": question.chapter.slug,
+        "topic": question.chapter.slug if question.chapter is not None else None,
         "type": question.question_type,
         "prompt": question.prompt,
         "media": question_media_of(question),
@@ -1511,13 +1530,17 @@ def mastery_by_chapter(student, chapters) -> dict[int, dict]:
         return {}
 
     totals = dict(
-        live(Question.objects.filter(chapter_id__in=chapter_ids)).values_list("chapter_id").annotate(total=Count("id"))
+        practisable(Question.objects.filter(chapter_id__in=chapter_ids))
+        .values_list("chapter_id")
+        .annotate(total=Count("id"))
     )
 
     # Distinct because a question answered correctly five times is one question learnt, which is
-    # the whole point of counting questions rather than attempts.
+    # the whole point of counting questions rather than attempts. Counted over the same bank the
+    # total is, so a question answered in an exam but kept out of practice cannot put mastery of
+    # a chapter past 100%.
     learnt = dict(
-        attempts_on_live_questions(student)
+        QuestionAttempt.objects.filter(student=student, question__in=practisable())
         .filter(was_correct=True, question__chapter_id__in=chapter_ids)
         .values_list("question__chapter_id")
         .annotate(learnt=Count("question_id", distinct=True))
@@ -1533,18 +1556,18 @@ def _mastery(learnt: int, total: int) -> dict:
 
 
 def mastery_of(student, chapter: Chapter) -> dict:
-    """How much of a chapter's question bank the student has got right at least once.
+    """How much of a chapter's practice bank the student has got right at least once.
 
     Counted over questions rather than attempts, so answering the same question ten times does
     not look like progress, and a question answered right once stays counted even if a later
     attempt was wrong — this is "have you learnt it", not "how are you doing today".
     """
-    total = live(Question.objects.filter(chapter=chapter)).count()
+    total = practisable(Question.objects.filter(chapter=chapter)).count()
     if not total:
         return {"mastery": 0, "questions": 0}
 
     learnt = (
-        attempts_on_live_questions(student)
+        QuestionAttempt.objects.filter(student=student, question__in=practisable())
         .filter(was_correct=True, question__chapter=chapter)
         .values("question_id")
         .distinct()
@@ -1641,7 +1664,10 @@ def progress_summary(student) -> dict:
     attempts = attempts_on_live_questions(student)
     answered = attempts.values("question_id").distinct().count()
     learnt = attempts.filter(was_correct=True).values("question_id").distinct().count()
-    bank = live(Question.objects.all()).count()
+    bank = practisable().count()
+    bank_learnt = (
+        attempts.filter(was_correct=True, question__in=practisable()).values("question_id").distinct().count()
+    )
     sittings = MockAttempt.objects.filter(student=student)
     mocks = sittings.filter(exam__kind=ExamKind.MOCK)
     practices = sittings.filter(exam__kind=ExamKind.PRACTICE)
@@ -1656,7 +1682,7 @@ def progress_summary(student) -> dict:
         "lastStudiedOn": days[0] if days else None,
         "questionsAnswered": answered,
         "questionsLearnt": learnt,
-        "mastery": round(learnt * 100 / bank) if bank else 0,
+        "mastery": round(bank_learnt * 100 / bank) if bank else 0,
         "lessonsCompleted": LessonProgress.objects.filter(student=student).count(),
         "sectionsRead": EbookSectionProgress.objects.filter(student=student).count(),
         "mockAttempts": mocks.count(),

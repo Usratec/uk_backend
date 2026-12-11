@@ -112,7 +112,11 @@ class StudentQuestionSerializer(serializers.Serializer):
 
     id = serializers.IntegerField(help_text="Send this as `questionId` when answering.")
     key = serializers.SlugField(help_text="How lesson blocks refer to this question.")
-    topic = serializers.SlugField(help_text="The slug of the chapter it belongs to.")
+    topic = serializers.SlugField(
+        allow_null=True,
+        help_text="The slug of the chapter it belongs to, or null for a question written for "
+        "exams alone, which belongs to none.",
+    )
     type = serializers.ChoiceField(choices=QuestionType.choices)
     prompt = serializers.CharField()
     media = QuestionMediaSerializer(allow_null=True)

@@ -531,6 +531,9 @@ cannot be sat offline.
 
 - **Versioning.** Store `version` and compare it with the next response's to decide whether to
   download again. It changes when anything in the pack does, including a question leaving it.
+- **What is in it.** What practice would ask: questions in a chapter whose usage is Practice or
+  Both. The exam-only bank is not downloaded, and `topic` is `null` on any question with no
+  chapter.
 - **Paging.** Without `limit` the whole pack comes back at once and `nextAfter` is null; that is
   the expected way to fetch it. With `limit` (1–500), follow
   `nextAfter` as `after` until it is null. `total` is the whole pack either way.

@@ -468,6 +468,15 @@ class QuestionType(models.TextChoices):
     IMAGE = "image", "Road sign answers"
 
 
+class QuestionUsage(models.TextChoices):
+    PRACTICE = "practice", "Practice"
+    MOCK = "mock", "Mock tests"
+    BOTH = "both", "Both"
+
+
+QUESTION_PRACTICE_USAGES = (QuestionUsage.PRACTICE, QuestionUsage.BOTH)
+
+
 class Question(PublishableModel, DeletableModel, TimestampedModel):
     """A question in the bank.
 
@@ -476,15 +485,27 @@ class Question(PublishableModel, DeletableModel, TimestampedModel):
     place at once.
 
     Which package a question belongs to follows from its chapter, so there is no separate gate
-    here to fall out of step with the material it is testing.
+    here to fall out of step with the material it is testing. A question with no chapter carries
+    no gate either, and is reachable only where staff chose it by hand — in an exam or a lesson.
     """
 
     key = models.SlugField(unique=True, help_text="How content and bookmarks refer to this question.")
     chapter = models.ForeignKey(
         Chapter,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="questions",
-        help_text="The area this question belongs to. Students practise and are scored by it.",
+        help_text="The area this question belongs to. Students practise and are scored by it. "
+        "Leave it empty for a question written for exams alone.",
+    )
+    usage = models.CharField(
+        max_length=10,
+        choices=QuestionUsage.choices,
+        default=QuestionUsage.PRACTICE,
+        help_text="Where students can meet this question. 'Practice' and 'Both' put it in its "
+        "chapter's practice section; 'Mock tests' keeps it out of practice. Any of them can be "
+        "put in an exam by hand. A question with no chapter never appears in practice.",
     )
     question_type = models.CharField("type", max_length=10, choices=QuestionType.choices, default=QuestionType.SINGLE)
     prompt = models.TextField(help_text="The question itself.")
