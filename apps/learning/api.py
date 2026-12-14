@@ -996,7 +996,7 @@ class ExamSubmitView(APIView):
 
         trial_content.reconcile(student)
 
-        return Response({**result, "attemptId": attempt_id, "timeTakenSeconds": time_taken})
+        return Response(services.with_clip_videos({**result, "attemptId": attempt_id, "timeTakenSeconds": time_taken}))
 
 
 class ExamAttemptListView(APIView):
