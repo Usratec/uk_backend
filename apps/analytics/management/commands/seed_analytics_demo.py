@@ -19,6 +19,7 @@ from apps.learning.models import (
     ExamKind,
     HazardAttempt,
     HazardClip,
+    HazardClipUsage,
     LessonProgress,
     MediaAsset,
     MediaKind,
@@ -151,7 +152,13 @@ class Command(BaseCommand):
         clips = []
         for slug, title in (("demo-country-lane", "Country lane bend"), ("demo-highway", "Highway")):
             clip, made = HazardClip.objects.get_or_create(
-                slug=slug, defaults={"title": title, "media": media, "status": PublishStatus.PUBLISHED}
+                slug=slug,
+                defaults={
+                    "title": title,
+                    "media": media,
+                    "status": PublishStatus.PUBLISHED,
+                    "usage": HazardClipUsage.BOTH,
+                },
             )
             if made:
                 clip.windows.create(label="Demo hazard", starts_at=Decimal("4.00"), ends_at=Decimal("9.00"), order=0)

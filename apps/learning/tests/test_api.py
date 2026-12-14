@@ -35,8 +35,11 @@ def live_tree(published_tree):
 
 
 class TestTopics:
-    def test_signed_out_visitors_are_refused(self, api):
-        assert api.get(TOPICS_URL).status_code == 401
+    def test_signed_out_visitors_may_read_the_catalogue(self, api, live_tree):
+        response = api.get(TOPICS_URL)
+
+        assert response.status_code == 200
+        assert [topic["slug"] for topic in response.data["topics"]] == ["road-signs"]
 
     def test_the_catalogue_is_readable_without_a_plan(self, api, live_tree, db):
         """Somebody deciding what to buy can see what is on offer, but not the material."""

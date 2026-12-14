@@ -183,7 +183,7 @@ class TestWhatItDoesNotOpen:
         learner = sign_in(api, mock_learner)
 
         assert learner.get(reverse("learn-hazard-clips")).status_code == 402
-        assert learner.get(reverse("learn-hazard-clip", args=[clip.slug])).status_code == 404
+        assert learner.get(reverse("learn-hazard-clip", args=[clip.slug])).status_code == 402
 
     def test_the_topic_list_reads_as_it_does_for_somebody_without_a_plan(self, api, mock_learner, published_tree):
         """The catalogue stays browsable, but nothing in it is opened by mock tests."""
@@ -235,6 +235,19 @@ class TestTheLimitOnSittings:
 
         assert learner.get(reverse("learn-exam-attempt", args=[attempt_id])).status_code == 200
         assert learner.get(reverse("learn-exam-attempts", args=[live_exam.slug])).status_code == 200
+
+    def test_the_clips_can_still_be_reviewed_after_the_last_sitting(self, api, mock_learner, mock_with_clips):
+        sit(api, mock_learner, mock_with_clips)
+        attempt_id = sit(api, mock_learner, mock_with_clips).data["attemptId"]
+        learner = sign_in(api, mock_learner)
+
+        assert learner.get(exam_url(mock_with_clips.slug)).status_code == 402
+
+        saved = learner.get(reverse("learn-exam-attempt", args=[attempt_id]))
+        assert saved.status_code == 200
+        clip = {clip["slug"]: clip for clip in saved.data["clips"]}["country-lane"]
+        assert clip["playback"]["playbackUrl"]
+        assert clip["clicks"] == []
 
     def test_buying_again_allows_more(self, api, mock_learner, mock_tests, live_exam, buy):
         sit(api, mock_learner, live_exam)

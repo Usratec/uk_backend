@@ -21,6 +21,8 @@ MIN_TOPIC_ANSWERS = 10
 
 TABLE_LIMIT = 10
 
+NO_CHAPTER = "No chapter"
+
 
 def tables(filters) -> list[dict]:
     return [
@@ -59,8 +61,10 @@ def tables(filters) -> list[dict]:
 
 def _worst_chapters(filters) -> list[dict]:
     rows = (
-        common.by_students(
-            QuestionAttempt.objects.filter(created_at__gte=filters.start_at, created_at__lt=filters.end_at)
+        common.in_a_chapter(
+            common.by_students(
+                QuestionAttempt.objects.filter(created_at__gte=filters.start_at, created_at__lt=filters.end_at)
+            )
         )
         .values("question__chapter_id", "question__chapter__title")
         .annotate(answers=Count("id"), wrong=Count("id", filter=Q(was_correct=False)))
@@ -89,7 +93,7 @@ def _worst_questions(filters) -> list[dict]:
     return [
         {
             "label": row["question__prompt"],
-            "meta": row["question__chapter__title"],
+            "meta": row["question__chapter__title"] or NO_CHAPTER,
             "url": _admin_link("learning", "question", row["question_id"]),
             "values": [f"{row['answers']:,}", _percent(common.percentage(row["wrong"], row["answers"]))],
         }
@@ -210,7 +214,7 @@ def _weakest_mock_topics(filters) -> list[dict]:
 
     chapters: dict[int, tuple[int, int]] = {}
     titles: dict[int, str] = {}
-    for question_id, chapter_id, title in Question.objects.filter(id__in=answers).values_list(
+    for question_id, chapter_id, title in Question.objects.filter(id__in=answers, chapter__isnull=False).values_list(
         "id", "chapter_id", "chapter__title"
     ):
         asked, correct = answers[question_id]

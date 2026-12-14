@@ -19,6 +19,7 @@ from django.utils import timezone
 from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_field
 from rest_framework import serializers
 
+from apps.entitlements.models import TRIAL_STATUS_CHOICES
 from apps.learning.models import (
     ExamKind,
     HazardVoidReason,
@@ -111,7 +112,11 @@ class StudentQuestionSerializer(serializers.Serializer):
 
     id = serializers.IntegerField(help_text="Send this as `questionId` when answering.")
     key = serializers.SlugField(help_text="How lesson blocks refer to this question.")
-    topic = serializers.SlugField(help_text="The slug of the chapter it belongs to.")
+    topic = serializers.SlugField(
+        allow_null=True,
+        help_text="The slug of the chapter it belongs to, or null for a question written for "
+        "exams alone, which belongs to none.",
+    )
     type = serializers.ChoiceField(choices=QuestionType.choices)
     prompt = serializers.CharField()
     media = QuestionMediaSerializer(allow_null=True)
@@ -383,6 +388,14 @@ class HazardClipSerializer(serializers.Serializer):
         help_text=(
             "The most this clip can score: five per hazard. Omitted until you have attempted "
             "the clip at least once, for the same reason as `hazards`."
+        ),
+    )
+    explanation = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text=(
+            "What the hazards were and why, or empty when staff have written none. Omitted until "
+            "you have attempted the clip at least once, for the same reason as `hazards`."
         ),
     )
     maxClicks = serializers.IntegerField(  # noqa: N815
@@ -869,6 +882,31 @@ class ExamClipResultSerializer(serializers.Serializer):
         help_text="Why the clip was voided, or null when it counted.",
     )
     hazards = HazardResultSerializer(many=True, help_text="Every hazard, spotted or not, with its timing.")
+    explanation = serializers.CharField(
+        allow_blank=True,
+        help_text="What the hazards were and why, or empty when staff have written none.",
+    )
+    clicks = serializers.ListField(
+        child=serializers.FloatField(),
+        help_text=(
+            "Where the learner clicked, in seconds from the start of the clip, exactly as they "
+            "were sent in `hazardClicks`. Empty when they clicked nowhere, and on sittings "
+            "recorded before the clicks were kept."
+        ),
+    )
+    url = serializers.URLField(
+        allow_blank=True,
+        help_text="A short-lived signed URL for the original video. Do not cache it; prefer `playback`.",
+    )
+    playback = VideoPlaybackSerializer(
+        allow_null=True,
+        help_text="How to play the clip again in the review. Null when the clip is no longer published.",
+    )
+    subtitles = SubtitleListField()
+    thumbnailUrl = serializers.URLField(  # noqa: N815
+        allow_null=True,
+        help_text="A short-lived signed URL for the still, or null when the clip has none.",
+    )
 
 
 class ExamStatisticsSerializer(serializers.Serializer):
@@ -1069,3 +1107,68 @@ class HazardAttemptResponseSerializer(serializers.Serializer):
         help_text="Why the attempt was voided, or null when it counted.",
     )
     hazards = HazardResultSerializer(many=True, help_text="Every hazard, spotted or not, with its timing.")
+    explanation = serializers.CharField(
+        allow_blank=True,
+        help_text="What the hazards were and why, or empty when staff have written none.",
+    )
+
+
+class TrialContentSerializer(serializers.Serializer):
+    topicSlug = serializers.SlugField(allow_null=True, help_text="The one topic a trial opens.")  # noqa: N815
+    hazardClipSlug = serializers.SlugField(allow_null=True)  # noqa: N815
+    mockTestSlug = serializers.SlugField(allow_null=True)  # noqa: N815
+    ebookSectionSlug = serializers.SlugField(allow_null=True)  # noqa: N815
+
+
+class TrialProgressSerializer(serializers.Serializer):
+    chapter = serializers.BooleanField(allow_null=True)
+    hazardClip = serializers.BooleanField(allow_null=True)  # noqa: N815
+    mockTest = serializers.BooleanField(allow_null=True)  # noqa: N815
+    ebookSection = serializers.BooleanField(allow_null=True)  # noqa: N815
+
+
+class TrialStatusResponseSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(
+        choices=TRIAL_STATUS_CHOICES,
+        help_text="`not_started` when there is no trial, otherwise where this one has got to.",
+    )
+    eligible = serializers.BooleanField(help_text="Whether a trial can be started right now.")
+    startedAt = serializers.DateTimeField(allow_null=True)  # noqa: N815
+    expiresAt = serializers.DateTimeField(  # noqa: N815
+        allow_null=True, help_text="48 hours after it started, decided by the server."
+    )
+    completedAt = serializers.DateTimeField(  # noqa: N815
+        allow_null=True, help_text="Set when all four items were finished, which ends the trial early."
+    )
+    secondsRemaining = serializers.IntegerField(  # noqa: N815
+        help_text="Seconds left at the moment of this response. Zero once the trial is over, however it ended."
+    )
+    durationHours = serializers.IntegerField(help_text="How long a trial runs. Always 48.")  # noqa: N815
+    content = TrialContentSerializer()
+    progress = TrialProgressSerializer()
+    hasSubscription = serializers.BooleanField(  # noqa: N815
+        help_text="True when a purchase is already granting access, which no trial affects."
+    )
+
+
+class TrialStartResponseSerializer(TrialStatusResponseSerializer):
+    guestToken = serializers.CharField(  # noqa: N815
+        allow_null=True,
+        help_text=(
+            "The session token for a trial started without an account. Send it back in the "
+            "`X-Guest-Token` header on every later request, and keep it until the progress has "
+            "been claimed. Null when the trial was started by a signed-in student."
+        ),
+    )
+
+
+class GuestClaimResponseSerializer(serializers.Serializer):
+    claimed = serializers.BooleanField()
+    moved = serializers.DictField(
+        child=serializers.IntegerField(), help_text="How many rows of each kind were moved onto the account."
+    )
+    kept = serializers.DictField(
+        child=serializers.IntegerField(),
+        help_text="How many of the guest's rows were dropped because the account already had them.",
+    )
+    trial = TrialStatusResponseSerializer(help_text="The account's trial after the claim, which may be the guest's.")

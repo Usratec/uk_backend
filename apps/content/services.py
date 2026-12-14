@@ -3,11 +3,17 @@ from datetime import timedelta
 
 from constance import config
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from apps.accounts.models import User
-from apps.content.models import RETRYABLE_DELIVERY, ContactDelivery, ContactSubmission
+from apps.content.models import (
+    FAQ,
+    RETRYABLE_DELIVERY,
+    ContactDelivery,
+    ContactSubmission,
+    SitePage,
+)
 from apps.core import email
 
 logger = logging.getLogger(__name__)
@@ -16,6 +22,14 @@ TEMPLATE = "contact_message"
 SUBJECT_PREFIX = "New Contact Form Submission"
 
 DELIVERY_CLAIM_TIMEOUT = timedelta(minutes=15)
+
+
+def site_page(slug: str) -> SitePage | None:
+    return SitePage.objects.filter(slug=slug).first()
+
+
+def published_faqs(*, page: SitePage) -> QuerySet[FAQ]:
+    return FAQ.objects.published().filter(page=page)
 
 
 def submit_contact_message(

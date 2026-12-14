@@ -259,3 +259,57 @@ class TestLessonsOftenLeftUnfinished:
             watch(student, lesson)
 
         assert len(unfinished_table(filters)["rows"]) == insights.TABLE_LIMIT
+
+
+@pytest.mark.django_db
+def test_answers_to_questions_with_no_chapter_are_not_listed_as_a_chapter(filters, student):
+    from apps.learning.models import Question
+
+    _chapter, _lessons, questions = make_course(questions=1)
+    loose = Question.objects.create(key="exam-only", prompt="Exam only?", status=PublishStatus.PUBLISHED)
+    for _ in range(insights.MIN_CHAPTER_ANSWERS):
+        answer(student, questions[0], correct=True)
+        answer(student, loose, correct=False)
+
+    chapters = next(table for table in insights.tables(filters) if "incorrect-answer rate" in table["title"])
+
+    assert [row["label"] for row in chapters["rows"]] == ["The driver"]
+
+
+@pytest.mark.django_db
+def test_a_question_with_no_chapter_is_still_listed_among_the_worst_questions(filters, student):
+    from apps.learning.models import Question
+
+    loose = Question.objects.create(key="exam-only", prompt="Exam only?", status=PublishStatus.PUBLISHED)
+    for _ in range(insights.MIN_QUESTION_ANSWERS):
+        answer(student, loose, correct=False)
+
+    questions = next(table for table in insights.tables(filters) if "answered wrongly" in table["title"])
+
+    assert questions["rows"][0]["label"] == "Exam only?"
+    assert questions["rows"][0]["meta"] == insights.NO_CHAPTER
+
+
+@pytest.mark.django_db
+def test_a_mock_answer_to_a_question_with_no_chapter_is_not_a_weakest_topic(filters, student):
+    from apps.learning.models import ExamKind, MockAttempt, PracticeExam, Question
+
+    _chapter, _lessons, questions = make_course(questions=1)
+    loose = Question.objects.create(key="exam-only", prompt="Exam only?", status=PublishStatus.PUBLISHED)
+    exam = PracticeExam.objects.create(slug="mock-1", title="Mock 1", kind=ExamKind.MOCK)
+    asked = insights.MIN_TOPIC_ANSWERS
+    MockAttempt.objects.create(
+        student=student,
+        exam=exam,
+        score=asked,
+        total=asked * 2,
+        passed=False,
+        result={
+            "questions": [{"id": loose.pk, "correct": False} for _ in range(asked)]
+            + [{"id": questions[0].pk, "correct": True} for _ in range(asked)]
+        },
+    )
+
+    topics = next(table for table in insights.tables(filters) if "mock-test topics" in table["title"])
+
+    assert [row["label"] for row in topics["rows"]] == ["The driver"]
