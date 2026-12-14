@@ -538,7 +538,21 @@ def guest(db):
     from apps.accounts import guest_services
 
     session, token = guest_services.start()
-    return session, token
+    return verified(session), token
+
+
+@pytest.fixture
+def unverified_guest(db):
+    from apps.accounts import guest_services
+
+    return guest_services.start()
+
+
+def verified(session, email: str = "guest@example.com"):
+    session.email = email.lower()
+    session.email_verified_at = timezone.now()
+    session.save(update_fields=["email", "email_verified_at", "updated_at"])
+    return session
 
 
 def as_guest(api, token: str):

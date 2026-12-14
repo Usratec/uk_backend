@@ -191,6 +191,7 @@ REST_FRAMEWORK = {
         "order_status": "60/hour",
         "ebook_sample_request": "10/hour",
         "trial_start": "20/hour",
+        "trial_email": "10/hour",
         "contact_anon": "5/hour",
         "contact_user": "10/hour",
         "app_version": "120/minute",

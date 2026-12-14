@@ -30,7 +30,7 @@ def send_security_link(self, token_id: int, template: str) -> None:
     is left alone, so a redelivered job does not send a second one.
     """
     try:
-        token = SecurityToken.objects.select_related("user").get(pk=token_id)
+        token = SecurityToken.objects.select_related("user", "guest").get(pk=token_id)
     except SecurityToken.DoesNotExist:
         logger.error("Security token %s no longer exists; %s was not sent", token_id, template)
         drop_secret(token_id)
@@ -66,11 +66,13 @@ def send_security_link(self, token_id: int, template: str) -> None:
 def _replacement_link(token: SecurityToken) -> tuple[str, SecurityToken]:
     """A new link with the same purpose, payload and remaining life. The raw value stays in memory."""
     remaining = token.expires_at - timezone.now()
-    raw = SecurityToken.objects.issue(
-        token.purpose,
-        token.user,
-        remaining,
-        payload=dict(token.payload) if token.payload else None,
-    )
-    sent = SecurityToken.objects.select_related("user").get(token_hash=hash_token(raw))
+    payload = dict(token.payload) if token.payload else None
+    user, guest = token.user, token.guest
+    if user is not None:
+        raw = SecurityToken.objects.issue(token.purpose, user, remaining, payload=payload)
+    elif guest is not None:
+        raw = SecurityToken.objects.issue_for_guest(token.purpose, guest, remaining, payload=payload)
+    else:
+        raise ValueError(f"Security token {token.pk} names no owner to reissue it for.")
+    sent = SecurityToken.objects.select_related("user", "guest").get(token_hash=hash_token(raw))
     return raw, sent

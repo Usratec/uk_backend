@@ -124,9 +124,9 @@ class SecurityTokenAdmin(admin.ModelAdmin):
 
 @admin.register(GuestSession)
 class GuestSessionAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
-    list_display = ["id", "claimed_by", "claimed_at", "last_seen_at", "created_at"]
-    list_filter = ["claimed_at", "created_at"]
-    search_fields = ["id", "claimed_by__email"]
+    list_display = ["id", "email", "email_verified_at", "claimed_by", "claimed_at", "last_seen_at", "created_at"]
+    list_filter = ["email_verified_at", "claimed_at", "created_at"]
+    search_fields = ["id", "email", "claimed_by__email"]
     date_hierarchy = "created_at"
     list_select_related = ["claimed_by"]
     exclude = ["token_hash"]

@@ -155,13 +155,17 @@ def confirm_email_change(raw_token: str) -> User | None:
         logger.error("Email change token %s carried no address", token.pk)
         return None
 
+    user = token.user
+    if user is None:
+        logger.error("Email change token %s named no account", token.pk)
+        return None
+
     # Checked again here, not only when the change was requested: two people could have asked for
     # the same address, and the race is decided by who confirms first.
-    taken = User.objects.filter(email__iexact=new_email).exclude(pk=token.user_id).exists()
+    taken = User.objects.filter(email__iexact=new_email).exclude(pk=user.pk).exists()
     if taken:
         raise EmailAlreadyTakenError
 
-    user = token.user
     previous_email = user.email
     user.email = new_email.lower()
     # Verified now, and only now: the link was delivered to this address and followed.

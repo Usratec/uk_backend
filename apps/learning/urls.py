@@ -47,6 +47,8 @@ urlpatterns = [
     ),
     path("learn/trial/", trial_views.TrialStatusView.as_view(), name="learn-trial"),
     path("learn/trial/start/", trial_views.TrialStartView.as_view(), name="learn-trial-start"),
+    path("learn/trial/email/", trial_views.TrialEmailView.as_view(), name="learn-trial-email"),
+    path("learn/trial/email/verify/", trial_views.TrialEmailVerifyView.as_view(), name="learn-trial-email-verify"),
     path("learn/guest/claim/", trial_views.GuestClaimView.as_view(), name="learn-guest-claim"),
     # The frontend's own words: a chapter is a "topic" and a subchapter is a "lesson".
     path("learn/topics/", api.TopicListView.as_view(), name="learn-topics"),

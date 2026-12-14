@@ -1128,6 +1128,31 @@ class TrialStatusResponseSerializer(serializers.Serializer):
     hasSubscription = serializers.BooleanField(  # noqa: N815
         help_text="True when a purchase is already granting access, which no trial affects."
     )
+    emailVerificationRequired = serializers.BooleanField(  # noqa: N815
+        help_text=(
+            "True when the only thing standing between this visitor and a trial is confirming an "
+            "email address. Send them to `POST /api/learn/trial/email/` when it is set."
+        )
+    )
+
+
+class TrialEmailRequestSerializer(serializers.Serializer):
+    email = serializers.EmailField(
+        max_length=254,
+        help_text="The address to send the confirmation link to. Stored lowercased.",
+    )
+
+
+class TrialEmailResponseSerializer(serializers.Serializer):
+    detail = serializers.CharField()
+    guestToken = serializers.CharField(  # noqa: N815
+        allow_null=True,
+        help_text=(
+            "The session token for a visitor who had none. Send it back in the `X-Guest-Token` "
+            "header on every later request, including the trial start that follows the link. "
+            "Null when the request already carried a usable token."
+        ),
+    )
 
 
 class TrialStartResponseSerializer(TrialStatusResponseSerializer):

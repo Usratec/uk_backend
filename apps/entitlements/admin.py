@@ -83,9 +83,9 @@ class SubscriptionAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
 
 @admin.register(Trial)
 class TrialAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
-    list_display = ["whose", "status", "started_at", "expires_at", "completed_at"]
+    list_display = ["whose", "email", "status", "started_at", "expires_at", "completed_at"]
     list_filter = ["started_at"]
-    search_fields = ["user__email", "guest__id"]
+    search_fields = ["user__email", "guest__id", "email"]
     date_hierarchy = "started_at"
     list_select_related = ["user", "guest", "guest__claimed_by"]
     readonly_fields = ["whose", "status", "candidate"]
