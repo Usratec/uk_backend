@@ -65,13 +65,13 @@ container start, so scaling out can't run them concurrently.
 | Notifications | `GET /api/notifications/`, `POST /api/notifications/read-all/`, `POST /api/notifications/<id>/read/` |
 | Learning | `GET /api/learn/topics/`, `GET /api/learn/lessons/<slug>/`, `POST /api/learn/videos/<slug>/progress/`, `GET /api/learn/offline/practice/`, `POST /api/learn/answers/batch/` (and the rest of `/api/learn/`) |
 | Public e-books | `GET /api/learn/ebook/public/`, `GET /api/learn/ebook/public/samples/<slug>/`, `POST /api/learn/ebook/public/sample-request/` |
-| Free trial | `GET /api/learn/trial/`, `POST /api/learn/trial/start/`, `POST /api/learn/guest/claim/` |
+| Free trial | `GET /api/learn/trial/`, `POST /api/learn/trial/email/`, `GET /api/learn/trial/email/verify/`, `POST /api/learn/trial/start/`, `POST /api/learn/guest/claim/` |
 | Documentation | `/api/swagger/`, `/api/redoc/`, `/api/schema/` |
 | Admin | `/api/admin/` |
 
 The catalogue, site-content and public e-book reads are public and unpaginated: the pages that show
 them show them all at once, and unpublished items are never returned. So are `GET /api/learn/topics/`
-and the two read-only trial endpoints. Everything else needs a token, or a guest session token.
+and the read-only trial endpoints. Everything else needs a token, or a guest session token.
 
 The blog is the one public list that *is* paginated, because it grows without limit: `GET /api/blog/`
 returns ten posts a page (`?page=`, `?page_size=` up to 50) and filters on `?category=<slug>` and

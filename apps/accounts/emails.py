@@ -48,6 +48,11 @@ _MESSAGES: dict[str, _Message] = {
         "url_key": "confirmation_url",
         "to_payload": "new_email",
     },
+    "guest_email_verification": {
+        "subject": "Confirm your email to start your free trial",
+        "path": "trial/verify-email",
+        "url_key": "verification_url",
+    },
 }
 
 
@@ -74,7 +79,7 @@ def queue_security_link(
     """
     if template not in _MESSAGES:
         raise ValueError(f"Unknown security email {template}.")
-    token = SecurityToken.objects.select_related("user").get(token_hash=hash_token(raw_token))
+    token = SecurityToken.objects.select_related("user", "guest").get(token_hash=hash_token(raw_token))
     if after_commit:
         transaction.on_commit(lambda: _dispatch_after_commit(token.pk, raw_token, template, on_failure))
         return
@@ -98,9 +103,9 @@ def _dispatch_committed_link(token_id: int, raw_token: str, template: str) -> No
         return
     # Deletion may have happened after commit but before this callback. Serialize with erasure
     # before publishing. The token itself was already committed and is visible to the worker.
-    if not User.objects.select_for_update().filter(pk=token.user_id).exists():
+    if token.user_id is not None and not User.objects.select_for_update().filter(pk=token.user_id).exists():
         return
-    token = SecurityToken.objects.select_related("user").filter(pk=token_id).first()
+    token = SecurityToken.objects.select_related("user", "guest").filter(pk=token_id).first()
     if token is not None:
         _dispatch_link(token, raw_token, template)
 
@@ -124,10 +129,10 @@ def deliver_security_link(token: SecurityToken, raw_token: str, template: str) -
     url = f"{settings.FRONTEND_BASE_URL}{spec['path']}?token={raw_token}"
     user = token.user
     payload_key = spec.get("to_payload")
-    to = token.payload[payload_key] if payload_key else user.email
-    context = {"first_name": user.first_name, spec["url_key"]: url}
+    to = token.payload[payload_key] if payload_key else token.recipient
+    context = {"first_name": user.first_name if user is not None else "", spec["url_key"]: url}
     if spec.get("include_email"):
-        context["email"] = user.email
+        context["email"] = to
     if payload_key:
         context[payload_key] = to
     email.send_now(template=template, subject=spec["subject"], to=to, context=context)

@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 from apps.catalog.models import Feature, all_features
@@ -39,6 +40,16 @@ class Trial(TimestampedModel):
         help_text="The guest session that started this trial, if it was started before signing up.",
     )
 
+    email = models.EmailField(
+        blank=True,
+        default="",
+        help_text=(
+            "The verified address this trial was spent against, lowercased. It is what stops a "
+            "second trial once the guest token is gone, so it outlives the session that made it. "
+            "Empty on trials started before addresses were recorded, which stop nobody."
+        ),
+    )
+
     started_at = models.DateTimeField(help_text="When the 48 hours began, by the server's clock.")
     expires_at = models.DateTimeField(help_text="When the 48 hours are up. Set on creation and never moved.")
     completed_at = models.DateTimeField(
@@ -58,6 +69,11 @@ class Trial(TimestampedModel):
             ),
             models.CheckConstraint(
                 condition=models.Q(expires_at__gt=models.F("started_at")), name="trial_ends_after_it_starts"
+            ),
+            models.UniqueConstraint(
+                Lower("email"),
+                condition=~models.Q(email=""),
+                name="trial_email_spent_once",
             ),
         ]
 

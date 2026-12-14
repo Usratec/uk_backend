@@ -382,6 +382,8 @@ def verify_email(raw_token: str) -> User | None:
     if token is None:
         return None
     user = token.user
+    if user is None:
+        return None
     if not user.email_verified:
         user.email_verified = True
         user.save(update_fields=["email_verified", "updated_at"])
@@ -402,6 +404,8 @@ def reset_password(raw_token: str, new_password: str) -> User | None:
     if token is None:
         return None
     user = token.user
+    if user is None:
+        return None
     set_password(user, new_password)
     return user
 

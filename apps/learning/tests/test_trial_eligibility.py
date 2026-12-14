@@ -6,7 +6,7 @@ from apps.accounts import guest_services
 from apps.accounts.models import User
 from apps.entitlements import trial
 from apps.entitlements.models import TRIAL_DURATION, Trial, TrialStatus
-from apps.learning.tests.conftest import PASSWORD, as_guest, sign_in
+from apps.learning.tests.conftest import PASSWORD, as_guest, sign_in, verified
 
 pytestmark = pytest.mark.django_db
 
@@ -20,16 +20,28 @@ def account(email: str = "sam@example.com") -> User:
 
 
 class TestStartingOne:
-    def test_a_new_visitor_gets_a_trial_and_a_guest_token(self, api):
-        response = api.post(START_URL)
+    def test_a_visitor_who_has_confirmed_an_address_gets_a_trial(self, api, guest):
+        _session, token = guest
+
+        response = as_guest(api, token).post(START_URL)
 
         assert response.status_code == 201
         assert response.data["status"] == TrialStatus.ACTIVE
-        assert response.data["guestToken"]
         assert Trial.objects.count() == 1
 
-    def test_the_token_it_hands_back_identifies_the_same_trial_later(self, api):
-        token = api.post(START_URL).data["guestToken"]
+    def test_a_visitor_with_no_session_is_sent_to_confirm_an_address_instead(self, api):
+        from apps.accounts.models import GuestSession
+
+        response = api.post(START_URL)
+
+        assert response.status_code == 403
+        assert "confirm your email" in response.data["detail"].lower()
+        assert GuestSession.objects.count() == 0
+        assert Trial.objects.count() == 0
+
+    def test_the_token_it_was_given_identifies_the_same_trial_later(self, api, guest):
+        _session, token = guest
+        as_guest(api, token).post(START_URL)
 
         status = as_guest(api, token).get(STATUS_URL)
 
@@ -43,10 +55,11 @@ class TestStartingOne:
         assert response.data["guestToken"] is None
         assert Trial.objects.get().user is not None
 
-    def test_a_trial_runs_for_exactly_48_hours(self, api):
+    def test_a_trial_runs_for_exactly_48_hours(self, api, guest):
+        _session, token = guest
         before = timezone.now()
 
-        api.post(START_URL)
+        as_guest(api, token).post(START_URL)
 
         started = Trial.objects.get()
         assert started.expires_at - started.started_at == TRIAL_DURATION
@@ -58,11 +71,11 @@ class TestStartingOne:
         assert response.status_code == 409
         assert Trial.objects.count() == 0
 
-    def test_a_visitor_with_an_unknown_token_is_given_a_new_session(self, api):
+    def test_a_visitor_with_an_unknown_token_is_sent_to_confirm_an_address(self, api):
         response = as_guest(api, "not-a-real-token").post(START_URL)
 
-        assert response.status_code == 201
-        assert response.data["guestToken"]
+        assert response.status_code == 403
+        assert Trial.objects.count() == 0
 
 
 class TestNoSecondTrial:
@@ -108,9 +121,9 @@ class TestNoSecondTrial:
 
     def test_an_account_that_claimed_two_guest_trials_still_has_only_one_eligibility(self, api):
         user = account()
-        for _ in range(2):
+        for index in range(2):
             session, _token = guest_services.start()
-            trial.start(session)
+            trial.start(verified(session, f"guest{index}@example.com"))
             guest_services.claim(guest=session, user=user)
 
         assert trial.is_eligible(user) is False
