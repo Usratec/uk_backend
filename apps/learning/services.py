@@ -10,6 +10,7 @@ than in the admin screens.
 
 import hashlib
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 
@@ -1190,14 +1191,43 @@ def saved_result_of(attempt: MockAttempt) -> dict:
 
     saved.setdefault("questionsPassed", saved.get("passed", attempt.passed))
     saved.setdefault("hazardPassed", None)
-    saved["clips"] = [{"explanation": "", **clip} for clip in saved.get("clips") or []]
+    saved["clips"] = [{"explanation": "", "clicks": [], **clip} for clip in saved.get("clips") or []]
 
+    return with_clip_videos(
+        {
+            **saved,
+            "attemptId": attempt.pk,
+            "timeTakenSeconds": attempt.time_taken_seconds,
+            "completedAt": attempt.created_at,
+            "exam": {"slug": attempt.exam.slug, "title": attempt.exam.title, "kind": attempt.exam.kind},
+        }
+    )
+
+
+NO_CLIP_VIDEO: dict = {"url": "", "playback": None, "subtitles": [], "thumbnailUrl": None}
+
+
+def with_clip_videos(result: dict) -> dict:
+    clips = result.get("clips") or []
+    if not clips:
+        return result
+
+    videos = clip_videos_for(clip["slug"] for clip in clips)
+    return {**result, "clips": [{**clip, **NO_CLIP_VIDEO, **videos.get(clip["slug"], {})} for clip in clips]}
+
+
+def clip_videos_for(slugs: Iterable[str]) -> dict[str, dict]:
+    clips = live(
+        HazardClip.objects.filter(slug__in=list(slugs)).select_related("media").prefetch_related("media__subtitles")
+    )
     return {
-        **saved,
-        "attemptId": attempt.pk,
-        "timeTakenSeconds": attempt.time_taken_seconds,
-        "completedAt": attempt.created_at,
-        "exam": {"slug": attempt.exam.slug, "title": attempt.exam.title, "kind": attempt.exam.kind},
+        clip.slug: {
+            "url": video_url_of(clip.media),
+            "playback": playback_of(clip.media),
+            "subtitles": subtitles_of(clip.media),
+            "thumbnailUrl": clip.thumbnail_url,
+        }
+        for clip in clips
     }
 
 
@@ -1271,10 +1301,11 @@ def _mark_clips(exam: PracticeExam, clicks: dict[str, list[float]]) -> tuple[lis
     top_score = 0
 
     for clip in clips_in_exam(exam):
-        marked = score_clip(clip, [float(moment) for moment in clicks.get(clip.slug) or []])
+        clicked_at = [float(moment) for moment in clicks.get(clip.slug) or []]
+        marked = score_clip(clip, clicked_at)
         score += marked["score"]
         top_score += marked["topScore"]
-        scored.append({"id": clip.pk, "slug": clip.slug, "title": clip.title, **marked})
+        scored.append({"id": clip.pk, "slug": clip.slug, "title": clip.title, "clicks": clicked_at, **marked})
 
     return scored, score, top_score
 

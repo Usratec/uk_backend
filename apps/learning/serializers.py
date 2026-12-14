@@ -886,6 +886,27 @@ class ExamClipResultSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="What the hazards were and why, or empty when staff have written none.",
     )
+    clicks = serializers.ListField(
+        child=serializers.FloatField(),
+        help_text=(
+            "Where the learner clicked, in seconds from the start of the clip, exactly as they "
+            "were sent in `hazardClicks`. Empty when they clicked nowhere, and on sittings "
+            "recorded before the clicks were kept."
+        ),
+    )
+    url = serializers.URLField(
+        allow_blank=True,
+        help_text="A short-lived signed URL for the original video. Do not cache it; prefer `playback`.",
+    )
+    playback = VideoPlaybackSerializer(
+        allow_null=True,
+        help_text="How to play the clip again in the review. Null when the clip is no longer published.",
+    )
+    subtitles = SubtitleListField()
+    thumbnailUrl = serializers.URLField(  # noqa: N815
+        allow_null=True,
+        help_text="A short-lived signed URL for the still, or null when the clip has none.",
+    )
 
 
 class ExamStatisticsSerializer(serializers.Serializer):

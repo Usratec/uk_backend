@@ -6,12 +6,14 @@ afterwards, and one candidate's sittings are never readable by another.
 """
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.learning import services
 from apps.learning.models import MockAttempt
-from apps.learning.tests.conftest import sign_in
+from apps.learning.tests.conftest import sign_in, uploaded_image
 
 pytestmark = pytest.mark.django_db
 
@@ -171,9 +173,6 @@ class TestTheExamListingWithAHistory:
 
     def test_the_history_does_not_cost_a_query_per_exam(self, api, student, live_exam, publisher):
         """Measured against a student who has sat nothing: sitting all four must not add queries."""
-        from django.db import connection
-        from django.test.utils import CaptureQueriesContext
-
         from apps.learning.models import ExamKind, PracticeExam
 
         learner, bystander = student("starter"), student("premium")
@@ -295,6 +294,102 @@ class TestReadingAPastSitting:
         assert saved["questions"] == []
         assert saved["clips"] == []
         assert saved["exam"]["slug"] == "mock-1"
+
+
+class TestReviewingTheClipsAfterwards:
+    def test_the_marking_says_back_where_the_learner_clicked(self, api, student, mock_with_clips):
+        marked = submit(api, student(), mock_with_clips, clicks={"country-lane": [10.0, 24.5]}).data
+
+        reported = {clip["slug"]: clip for clip in marked["clips"]}
+        assert reported["country-lane"]["clicks"] == [10.0, 24.5]
+
+    def test_the_clicks_are_still_there_when_the_sitting_is_opened_again(self, api, student, mock_with_clips):
+        learner = student()
+        attempt = submit(api, learner, mock_with_clips, clicks={"country-lane": [10.0, 24.5]}).data["attemptId"]
+
+        saved = sign_in(api, learner).get(attempt_url(attempt)).data
+
+        reported = {clip["slug"]: clip for clip in saved["clips"]}
+        assert reported["country-lane"]["clicks"] == [10.0, 24.5]
+
+    def test_a_clip_clicked_nowhere_comes_back_with_none(self, api, student, mock_with_clips):
+        learner = student()
+        attempt = submit(api, learner, mock_with_clips, clicks={"country-lane": [10.0]}).data["attemptId"]
+
+        saved = sign_in(api, learner).get(attempt_url(attempt)).data
+
+        reported = {clip["slug"]: clip for clip in saved["clips"]}
+        assert reported["school-run"]["clicks"] == []
+
+    def test_each_clip_carries_what_the_player_needs(self, api, student, mock_with_clips):
+        mock_with_clips.hazard_clips.get(slug="country-lane").thumbnail.save("still.png", uploaded_image(), save=True)
+        learner = student()
+        attempt = submit(api, learner, mock_with_clips, clicks={"country-lane": [10.0]}).data["attemptId"]
+
+        saved = sign_in(api, learner).get(attempt_url(attempt)).data
+
+        clip = {clip["slug"]: clip for clip in saved["clips"]}["country-lane"]
+        assert clip["url"]
+        assert clip["playback"]["playbackUrl"]
+        assert clip["thumbnailUrl"]
+        assert clip["subtitles"] == []
+
+    def test_the_hazard_timings_come_with_the_video(self, api, student, mock_with_clips):
+        learner = student()
+        attempt = submit(api, learner, mock_with_clips, clicks={"country-lane": [10.0]}).data["attemptId"]
+
+        clip = {clip["slug"]: clip for clip in sign_in(api, learner).get(attempt_url(attempt)).data["clips"]}
+
+        assert clip["country-lane"]["clicks"] == [10.0]
+        assert clip["country-lane"]["hazards"][0]["startsAt"] == 10.0
+        assert clip["country-lane"]["hazards"][0]["endsAt"] == 15.0
+
+    def test_a_clip_unpublished_since_keeps_its_marks_without_a_video(self, api, student, mock_with_clips, publisher):
+        learner = student()
+        attempt = submit(api, learner, mock_with_clips, clicks={"country-lane": [10.0]}).data["attemptId"]
+        services.unpublish(actor=publisher, instance=mock_with_clips.hazard_clips.get(slug="country-lane"))
+
+        saved = sign_in(api, learner).get(attempt_url(attempt)).data
+
+        clip = {clip["slug"]: clip for clip in saved["clips"]}["country-lane"]
+        assert clip["score"] == 5
+        assert clip["clicks"] == [10.0]
+        assert clip["playback"] is None
+        assert clip["url"] == ""
+        assert clip["thumbnailUrl"] is None
+
+    def test_a_sitting_recorded_before_the_clicks_were_kept_still_reads(self, api, student, mock_with_clips):
+        learner = student()
+        attempt = submit(api, learner, mock_with_clips, clicks={"country-lane": [10.0]}).data["attemptId"]
+        sitting = MockAttempt.objects.get(pk=attempt)
+        for clip in sitting.result["clips"]:
+            del clip["clicks"]
+        sitting.save(update_fields=["result"])
+
+        saved = sign_in(api, learner).get(attempt_url(attempt)).data
+
+        reported = {clip["slug"]: clip for clip in saved["clips"]}
+        assert reported["country-lane"]["clicks"] == []
+        assert reported["country-lane"]["score"] == 5
+
+    def test_the_videos_do_not_cost_a_query_per_clip(self, api, student, mock_with_clips, make_clip, publisher):
+        learner = student()
+        attempt = submit(api, learner, mock_with_clips, clicks={"country-lane": [10.0]}).data["attemptId"]
+        reader = sign_in(api, learner)
+        with CaptureQueriesContext(connection) as two_clips:
+            reader.get(attempt_url(attempt))
+
+        for index in range(4):
+            clip = make_clip(slug=f"extra-{index}", title=f"Extra {index}")
+            services.publish(actor=publisher, instance=clip)
+            mock_with_clips.exam_clips.create(clip=clip, order=index + 3)
+        later = submit(api, learner, mock_with_clips, clicks={"country-lane": [10.0]}).data["attemptId"]
+
+        with CaptureQueriesContext(connection) as six_clips:
+            response = reader.get(attempt_url(later))
+
+        assert len(response.data["clips"]) == 6
+        assert len(six_clips.captured_queries) == len(two_clips.captured_queries)
 
 
 class TestHowLongTheQuestionsTook:
