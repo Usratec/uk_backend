@@ -4,7 +4,8 @@ from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 from django.http import HttpRequest, HttpResponse
 
 from apps.accounts import services
-from apps.accounts.models import SecurityToken, User
+from apps.accounts.models import GuestSession, SecurityToken, User
+from apps.staff.admin import ReadOnlyAdminMixin
 
 # Fields that decide what a staff member is allowed to do. Only superusers may change them,
 # otherwise anyone who can edit users could make themselves a superuser.
@@ -119,3 +120,13 @@ class SecurityTokenAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request: HttpRequest, obj=None) -> bool:
         return False
+
+
+@admin.register(GuestSession)
+class GuestSessionAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
+    list_display = ["id", "claimed_by", "claimed_at", "last_seen_at", "created_at"]
+    list_filter = ["claimed_at", "created_at"]
+    search_fields = ["id", "claimed_by__email"]
+    date_hierarchy = "created_at"
+    list_select_related = ["claimed_by"]
+    exclude = ["token_hash"]

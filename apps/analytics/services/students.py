@@ -256,7 +256,7 @@ def last_studied(student) -> datetime | None:
 
 def _practice_by_chapter(student) -> list[dict]:
     rows = (
-        QuestionAttempt.objects.filter(student=student)
+        common.in_a_chapter(QuestionAttempt.objects.filter(student=student))
         .values("question__chapter_id", "question__chapter__order", "question__chapter__title")
         .annotate(answers=Count("id"), correct=Count("id", filter=Q(was_correct=True)))
         .order_by("question__chapter__order", "question__chapter__title")
@@ -290,9 +290,9 @@ def _mock_by_chapter(student) -> list[dict]:
         return []
 
     chapters: dict[int, dict] = {}
-    for question_id, chapter_id, title, order in Question.objects.filter(id__in=asked).values_list(
-        "id", "chapter_id", "chapter__title", "chapter__order"
-    ):
+    for question_id, chapter_id, title, order in Question.objects.filter(
+        id__in=asked, chapter__isnull=False
+    ).values_list("id", "chapter_id", "chapter__title", "chapter__order"):
         answers, correct = asked[question_id]
         row = chapters.setdefault(
             chapter_id, {"chapter_id": chapter_id, "title": title, "order": order, "answers": 0, "correct": 0}

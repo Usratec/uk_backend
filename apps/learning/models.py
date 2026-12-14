@@ -35,7 +35,7 @@ from django.utils.text import slugify
 from apps.catalog.models import Feature
 from apps.core import images
 from apps.core.fields import SanitizedFileField, SanitizedImageField
-from apps.core.models import PublishableModel, TimestampedModel
+from apps.core.models import DeletableModel, PublishableModel, TimestampedModel
 from apps.core.uploads import DOCUMENT_TYPES, RASTER_IMAGE_TYPES, VIDEO_TYPES, require_upload
 from apps.learning import html
 
@@ -468,7 +468,16 @@ class QuestionType(models.TextChoices):
     IMAGE = "image", "Road sign answers"
 
 
-class Question(PublishableModel, TimestampedModel):
+class QuestionUsage(models.TextChoices):
+    PRACTICE = "practice", "Practice"
+    MOCK = "mock", "Mock tests"
+    BOTH = "both", "Both"
+
+
+QUESTION_PRACTICE_USAGES = (QuestionUsage.PRACTICE, QuestionUsage.BOTH)
+
+
+class Question(PublishableModel, DeletableModel, TimestampedModel):
     """A question in the bank.
 
     Questions live in one bank and are referred to wherever they are used — in a subchapter, in a
@@ -476,15 +485,27 @@ class Question(PublishableModel, TimestampedModel):
     place at once.
 
     Which package a question belongs to follows from its chapter, so there is no separate gate
-    here to fall out of step with the material it is testing.
+    here to fall out of step with the material it is testing. A question with no chapter carries
+    no gate either, and is reachable only where staff chose it by hand — in an exam or a lesson.
     """
 
     key = models.SlugField(unique=True, help_text="How content and bookmarks refer to this question.")
     chapter = models.ForeignKey(
         Chapter,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="questions",
-        help_text="The area this question belongs to. Students practise and are scored by it.",
+        help_text="The area this question belongs to. Students practise and are scored by it. "
+        "Leave it empty for a question written for exams alone.",
+    )
+    usage = models.CharField(
+        max_length=10,
+        choices=QuestionUsage.choices,
+        default=QuestionUsage.PRACTICE,
+        help_text="Where students can meet this question. 'Practice' and 'Both' put it in its "
+        "chapter's practice section; 'Mock tests' keeps it out of practice. Any of them can be "
+        "put in an exam by hand. A question with no chapter never appears in practice.",
     )
     question_type = models.CharField("type", max_length=10, choices=QuestionType.choices, default=QuestionType.SINGLE)
     prompt = models.TextField(help_text="The question itself.")
@@ -579,7 +600,7 @@ class ExamKind(models.TextChoices):
     MOCK = "mock", "Mock test"
 
 
-class PracticeExam(PublishableModel, TimestampedModel):
+class PracticeExam(PublishableModel, DeletableModel, TimestampedModel):
     slug = models.SlugField(unique=True)
     title = models.CharField(max_length=160)
     description = models.CharField(max_length=300, blank=True)
@@ -849,6 +870,17 @@ class HazardVoidReason(models.TextChoices):
     TOO_MANY = "too_many", "Clicked more often than the clip allows"
 
 
+class HazardClipUsage(models.TextChoices):
+    PRACTICE = "practice", "Practice"
+    MOCK = "mock", "Mock tests"
+    BOTH = "both", "Both"
+
+
+CLIP_PRACTICE_USAGES = frozenset({HazardClipUsage.PRACTICE, HazardClipUsage.BOTH})
+
+CLIP_MOCK_USAGES = frozenset({HazardClipUsage.MOCK, HazardClipUsage.BOTH})
+
+
 class HazardClip(PublishableModel, TimestampedModel):
     """A video with hazards in it for a student to spot.
 
@@ -859,6 +891,10 @@ class HazardClip(PublishableModel, TimestampedModel):
     slug = models.SlugField(unique=True)
     title = models.CharField(max_length=160)
     description = models.CharField(max_length=300, blank=True)
+    explanation = models.TextField(
+        blank=True,
+        help_text="Shown with the score once the clip has finished, as a question's is after answering. Optional.",
+    )
     media = models.ForeignKey(
         "learning.MediaAsset",
         on_delete=models.PROTECT,
@@ -888,6 +924,16 @@ class HazardClip(PublishableModel, TimestampedModel):
         ),
     )
     order = models.PositiveSmallIntegerField(default=0)
+    usage = models.CharField(
+        "where it is used",
+        max_length=10,
+        choices=HazardClipUsage.choices,
+        default=HazardClipUsage.MOCK,
+        help_text=(
+            "Where students meet this clip. Publishing puts it on the site; this decides where it "
+            "appears. A clip kept for mock tests is never listed in hazard perception practice."
+        ),
+    )
 
     class Meta:
         ordering = ["order", "title"]
@@ -896,11 +942,23 @@ class HazardClip(PublishableModel, TimestampedModel):
             models.CheckConstraint(
                 condition=models.Q(duration_seconds__isnull=True) | models.Q(duration_seconds__gt=0),
                 name="hazard_clip_duration_is_positive",
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(usage__in=HazardClipUsage.values),
+                name="hazard_clip_usage_is_known",
+            ),
         ]
 
     def __str__(self) -> str:
         return self.title
+
+    @property
+    def in_practice(self) -> bool:
+        return self.usage in CLIP_PRACTICE_USAGES
+
+    @property
+    def in_mock_tests(self) -> bool:
+        return self.usage in CLIP_MOCK_USAGES
 
     @property
     def top_score(self) -> int:
@@ -1189,3 +1247,63 @@ def _unused_ebook_slug(base: str, exclude=None) -> str:
         suffix += 1
         candidate = f"{base}-{suffix}"
     return candidate
+
+
+class GuestProgress(TimestampedModel):
+    session = models.ForeignKey(
+        "accounts.GuestSession",
+        on_delete=models.CASCADE,
+        related_name="progress",
+        help_text="The guest who did it.",
+    )
+    subchapter = models.ForeignKey(Subchapter, on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+    section = models.ForeignKey(EbookSection, on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+    clip = models.ForeignKey(HazardClip, on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+    exam = models.ForeignKey(PracticeExam, on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+
+    result = models.JSONField(
+        default=dict,
+        blank=True,
+        editable=False,
+        help_text="What it scored, as it was marked. Empty for an item that is only done or not.",
+    )
+    recorded_at = models.DateTimeField(
+        default=timezone.now,
+        help_text="When the guest did it, so the account keeps the date they earned.",
+    )
+
+    class Meta:
+        ordering = ["-recorded_at"]
+        verbose_name = "guest trial progress"
+        verbose_name_plural = "guest trial progress"
+        indexes = [models.Index(fields=["session", "-recorded_at"])]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session", "subchapter"],
+                condition=models.Q(subchapter__isnull=False),
+                name="one_guest_row_per_lesson",
+            ),
+            models.UniqueConstraint(
+                fields=["session", "section"],
+                condition=models.Q(section__isnull=False),
+                name="one_guest_row_per_section",
+            ),
+            models.UniqueConstraint(
+                fields=["session", "exam"],
+                condition=models.Q(exam__isnull=False),
+                name="one_guest_row_per_exam",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(subchapter__isnull=False, section__isnull=True, clip__isnull=True, exam__isnull=True)
+                    | models.Q(subchapter__isnull=True, section__isnull=False, clip__isnull=True, exam__isnull=True)
+                    | models.Q(subchapter__isnull=True, section__isnull=True, clip__isnull=False, exam__isnull=True)
+                    | models.Q(subchapter__isnull=True, section__isnull=True, clip__isnull=True, exam__isnull=False)
+                ),
+                name="guest_progress_names_exactly_one_item",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        item = self.subchapter or self.section or self.clip or self.exam
+        return f"Guest {self.session_id} · {item}"

@@ -55,7 +55,7 @@ container start, so scaling out can't run them concurrently.
 | Authentication | `POST /api/auth/register/`, `login/`, `logout/`, `token/refresh/`, `password/reset/`, `password/reset/confirm/`; `GET /api/auth/email/verify/`, `POST /api/auth/email/verify/resend/` |
 | Google sign-in | `POST /api/auth/google/`, `POST /api/auth/google/link/` |
 | Catalogue | `GET /api/packages/?product_line=course\|mock_tests`, `GET /api/packages/<slug>/` |
-| Site content | `GET /api/content/faqs/`, `GET /api/content/testimonials/`, `POST /api/content/contact/` |
+| Site content | `GET /api/content/faqs/`, `GET /api/content/faqs/<page-slug>/`, `GET /api/content/testimonials/`, `POST /api/content/contact/` |
 | Legal documents | `GET /api/legal/`, `GET /api/legal/<terms\|privacy\|cookies>/` |
 | Landing page | `GET /api/landing/`, `GET /api/landing/text/`, `GET /api/landing/media/` |
 | Blog | `GET /api/blog/`, `GET /api/blog/<slug>/`, `GET /api/blog/<slug>/cover-image/`, `GET /api/blog/<slug>/social-image/`, `GET /api/blog/images/<uuid>/` |
@@ -65,12 +65,13 @@ container start, so scaling out can't run them concurrently.
 | Notifications | `GET /api/notifications/`, `POST /api/notifications/read-all/`, `POST /api/notifications/<id>/read/` |
 | Learning | `GET /api/learn/topics/`, `GET /api/learn/lessons/<slug>/`, `POST /api/learn/videos/<slug>/progress/`, `GET /api/learn/offline/practice/`, `POST /api/learn/answers/batch/` (and the rest of `/api/learn/`) |
 | Public e-books | `GET /api/learn/ebook/public/`, `GET /api/learn/ebook/public/samples/<slug>/`, `POST /api/learn/ebook/public/sample-request/` |
+| Free trial | `GET /api/learn/trial/`, `POST /api/learn/trial/start/`, `POST /api/learn/guest/claim/` |
 | Documentation | `/api/swagger/`, `/api/redoc/`, `/api/schema/` |
 | Admin | `/api/admin/` |
 
 The catalogue, site-content and public e-book reads are public and unpaginated: the pages that show
-them show them all at once, and unpublished items are never returned. Everything else needs a
-token.
+them show them all at once, and unpublished items are never returned. So are `GET /api/learn/topics/`
+and the two read-only trial endpoints. Everything else needs a token, or a guest session token.
 
 The blog is the one public list that *is* paginated, because it grows without limit: `GET /api/blog/`
 returns ten posts a page (`?page=`, `?page_size=` up to 50) and filters on `?category=<slug>` and
@@ -325,6 +326,25 @@ a course ending under live mock tests is still announced, and mock tests ending 
 Material limited to certain packages is open when any live package that unlocks that part of the
 product is listed.
 
+### The free trial
+
+A 48-hour trial, startable without an account. `POST /api/learn/trial/start/` with no token makes a
+guest session and returns `guestToken` once; the client sends it back in `X-Guest-Token`. Only its
+hash is stored, and a guest is not a `User` — fourteen learning views opt into reading it through
+`IsLearner`, nothing else does. With a bearer token the same endpoint starts the trial on the
+account, and a live subscriber is refused 409.
+
+It unlocks the first live chapter, hazard clip, mock test (one sitting) and e-book chapter,
+resolved from the database in display order rather than by id (`learning/trial_content.py`).
+Everything else stays locked, gated through `entitlements.services.grants_feature` so there is no
+second access path. `status` is computed from stored timestamps — expired at 48 hours, completed
+early once all four are done — and `Trial.user`/`Trial.guest` are one-to-one, so the database
+itself refuses a second trial; signing up keeps the existing one, linked by `GuestSession.claimed_by`.
+
+A guest's work sits in one table, `GuestProgress`. `POST /api/learn/guest/claim/` (bearer token
+*and* guest token) replays it through the usual `services` functions and deletes it, so a repeat
+call is a no-op and rows the account already had are left alone.
+
 ### Packages and features
 
 A package unlocks one or more **features**, ticked in **Django admin → Catalog → Packages**:
@@ -511,6 +531,9 @@ cannot be sat offline.
 
 - **Versioning.** Store `version` and compare it with the next response's to decide whether to
   download again. It changes when anything in the pack does, including a question leaving it.
+- **What is in it.** What practice would ask: questions in a chapter whose usage is Practice or
+  Both. The exam-only bank is not downloaded, and `topic` is `null` on any question with no
+  chapter.
 - **Paging.** Without `limit` the whole pack comes back at once and `nextAfter` is null; that is
   the expected way to fetch it. With `limit` (1–500), follow
   `nextAfter` as `after` until it is null. `total` is the whole pack either way.
@@ -897,6 +920,45 @@ only, under **Ebook sample requests**, with whether they agreed to study tips an
 are addresses and marketing consent rather than course material, so writing or releasing e-books
 does not come with them: they are granted by the **Marketing Support** role alone.
 
+Deleting a question or an exam is a soft delete, deliberately, and it is the only kind of delete
+either has. Those two screens carry the usual delete button and *Delete selected* action, but what
+they run is `learning.services.delete_content`, which stamps `deleted_at` and archives the record
+instead of removing it; nothing in the admin hard-deletes a question or an exam, and neither
+Django's cascade nor a confirmation page offering to take related rows with it is ever reached.
+
+The reason is what points at those rows. A student's answer points at the question they answered
+(`QuestionAttempt.question`) and a sitting at the exam they sat (`MockAttempt.exam`), both with
+`on_delete=CASCADE`, so deleting the row for real would delete that student's history with it and
+leave a result page with nothing to show its marks against. Keeping the row keeps all of it: every
+attempt, answer, score and saved result stays exactly as it was and still reads correctly, and a
+finished sitting opens again at `GET /api/learn/exam-attempts/<id>/` after its exam is deleted,
+because the marked paper was stored on the attempt when it was marked.
+
+Deleted content is out of reach everywhere it should be. `services.live()` — the one function
+every student-facing query for a question or an exam already goes through — filters out both the
+archived status and `deleted_at`, so a deleted exam leaves the listings and its entry points, and
+a deleted question leaves practice, the offline pack and any exam that still lists it (that paper
+simply asks one question fewer, exactly as it does when a question is unpublished).
+
+A published paper that can no longer be *passed* is taken off the site by the same service, back
+to being a draft, and the admin says which papers and why. That is either of two things: nothing
+left to sit at all — no live question and no live clip — or fewer questions left than the pass
+mark asks for, which is the same trap arriving by degrees. A paper nobody can pass is worse than a
+missing one: a student could open it, answer everything right, be failed against a mark the paper
+can no longer reach, and spend one of their sittings doing it. Nothing else about the paper
+changes: its questions, its clips and every sitting of it stay as they were, and publishing it
+again is the usual deliberate act — lower the pass mark or add questions first. In the admin,
+deleted content drops out of the question picker and out of the listings, which default to *Not
+deleted* and can be switched to *Deleted* to find something deleted by mistake; it cannot be
+published, edited or added to an exam or a lesson, and deleting it twice does nothing the second
+time. Nothing it is made of is touched: a deleted question keeps its answer options and its places
+in exams, and a deleted exam keeps its questions in the bank for other papers.
+
+
+The question picker shows each question's key beside its text — `What does this sign mean?
+(sign-giveway)` — because a dozen questions read alike and the key is what tells them apart. The
+text is cut short before the key so a long question cannot push it off the row.
+
 Reaching the CRM is granted on purpose. `apps/staff` gates the areas holding customer data on
 permissions actually recorded against an account, so being a Django superuser is not by itself a
 way in — a superuser must grant themselves the permission first. That is least privilege by
@@ -909,6 +971,8 @@ Roles are declared in code, in each app's `roles.py`, and created by a migration
 | CRM Manager | Look customers up and read their records |
 | Marketing Support | Read the visitors who asked for a free sample chapter |
 | Support Agent | Read the contact form's messages |
+| Content Editor | Write and change learning material, but not release or delete it |
+| Content Publisher | The same, and release it, and delete a question or an exam |
 
 `uv run python manage.py sync_roles` sets each role group's permissions to exactly what the code
 declares, so permissions added by hand in the admin are taken back. No role carries

@@ -190,6 +190,7 @@ REST_FRAMEWORK = {
         "promo_code": "60/hour",
         "order_status": "60/hour",
         "ebook_sample_request": "10/hour",
+        "trial_start": "20/hour",
         "contact_anon": "5/hour",
         "contact_user": "10/hour",
         "app_version": "120/minute",
@@ -219,6 +220,7 @@ SPECTACULAR_SETTINGS = {
         "QuestionTypeEnum": "apps.learning.models.QuestionType.choices",
         "OrderStatusEnum": "apps.billing.models.OrderStatus.choices",
         "VideoProcessingStatusEnum": "apps.learning.models.VideoProcessingStatus.choices",
+        "TrialStatusEnum": "apps.entitlements.models.TRIAL_STATUS_CHOICES",
     },
     # Serve the UI bundles from our own static files instead of jsDelivr's `@latest`, which would
     # run whatever those packages happened to publish inside our origin.
@@ -272,6 +274,10 @@ CELERY_TASK_DEFAULT_QUEUE = env.str("CELERY_TASK_DEFAULT_QUEUE", default="celery
 CELERY_TASK_ROUTES = {"apps.learning.tasks.transcode_video": {"queue": VIDEO_TASK_QUEUE}}
 
 CELERY_BEAT_SCHEDULE = {
+    "deliver-mobile-push": {
+        "task": "apps.notifications.tasks.deliver_pending_push",
+        "schedule": crontab(minute="*"),
+    },
     "send-expiry-reminders": {
         "task": "apps.entitlements.tasks.send_expiry_reminders",
         "schedule": crontab(hour="9", minute="0"),
@@ -349,6 +355,19 @@ WEB_PUSH_VAPID_SUBJECT = env.str("WEB_PUSH_VAPID_SUBJECT", default="mailto:info@
 # accepted if it was issued for one of these, so tokens for other apps cannot be replayed here.
 
 GOOGLE_CLIENT_IDS: list[str] = env.list("GOOGLE_CLIENT_IDS", default=[])
+
+# Apple identifiers must belong to the company's registered apps / Services IDs.
+APPLE_CLIENT_IDS: list[str] = env.list("APPLE_CLIENT_IDS", default=[])
+APPLE_TEAM_ID = env.str("APPLE_TEAM_ID", default="")
+APPLE_KEY_ID = env.str("APPLE_KEY_ID", default="")
+APPLE_PRIVATE_KEY = env.str("APPLE_PRIVATE_KEY", default="").replace("\\n", "\n")
+
+# Enable deletion only after the documented payment-data retention policy is approved.
+ACCOUNT_DELETION_ENABLED = env.bool("ACCOUNT_DELETION_ENABLED", default=False)
+
+# Firebase uses Application Default Credentials, supplied through the environment / secret mount.
+FIREBASE_PROJECT_ID = env.str("FIREBASE_PROJECT_ID", default="")
+FIREBASE_PUSH_ENABLED = env.bool("FIREBASE_PUSH_ENABLED", default=False)
 
 # --- Static files --------------------------------------------------------------------------------
 
@@ -539,7 +558,7 @@ MOBILE_APP_ORIGINS = ["capacitor://localhost", "https://localhost"]
 CORS_ALLOWED_ORIGINS: list[str] = [*env.list("CORS_ALLOWED_ORIGINS", default=[]), *MOBILE_APP_ORIGINS]
 CORS_URLS_REGEX = r"^/api/.*$"
 CORS_ALLOW_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
-CORS_ALLOW_HEADERS = ["authorization", "content-type"]
+CORS_ALLOW_HEADERS = ["authorization", "content-type", "x-guest-token"]
 CORS_EXPOSE_HEADERS = ["Retry-After"]
 # Video playback no longer needs this: it is authorized by the URLs themselves, and the endpoint
 # sets no cookie at all. Left on only because a browser rejects the whole response when a request
@@ -672,6 +691,7 @@ JAZZMIN_SETTINGS = {
         "accounts": "fas fa-users",
         "accounts.User": "fas fa-user",
         "accounts.SecurityToken": "fas fa-key",
+        "accounts.GuestSession": "fas fa-user-clock",
         "catalog": "fas fa-box",
         "catalog.Package": "fas fa-box",
         "billing": "fas fa-credit-card",
@@ -680,6 +700,7 @@ JAZZMIN_SETTINGS = {
         "billing.StripeEvent": "fas fa-exchange-alt",
         "entitlements": "fas fa-id-card",
         "entitlements.Subscription": "fas fa-id-card",
+        "entitlements.Trial": "fas fa-hourglass-half",
         # Every Learning model is listed. Anything missing falls through to a plain dot, which
         # tells staff nothing and makes a sidebar of a dozen entries hard to scan.
         "learning": "fas fa-graduation-cap",
@@ -704,6 +725,7 @@ JAZZMIN_SETTINGS = {
         "learning.EbookSectionProgress": "fas fa-bookmark",
         # The copy on the public pages, as opposed to the material students work through.
         "content": "fas fa-pen-nib",
+        "content.SitePage": "fas fa-file-lines",
         "content.FAQ": "fas fa-circle-question",
         "content.Testimonial": "fas fa-quote-right",
         "content.ContactSubmission": "fas fa-envelope-open-text",

@@ -10,7 +10,7 @@ from apps.learning.models import (
     Subtitle,
     SubtitleLanguage,
 )
-from apps.learning.roles import CONTENT_MODELS, EDITING, INLINE_MODELS, PROGRESS_MODELS
+from apps.learning.roles import CONTENT_MODELS, DELETING, EDITING, INLINE_MODELS, PROGRESS_MODELS
 from apps.staff.access import granted_permissions
 
 from .conftest import staff_member
@@ -19,6 +19,8 @@ from .test_subtitles import track, video
 pytestmark = pytest.mark.django_db
 
 STANDALONE_MODELS = tuple(model for model in CONTENT_MODELS if model not in INLINE_MODELS)
+DELETABLE_MODELS = tuple(permission.removeprefix("learning.delete_") for permission in DELETING)
+UNDELETABLE_MODELS = tuple(model for model in STANDALONE_MODELS if model not in DELETABLE_MODELS)
 
 
 def permissions_of(role: str) -> set[str]:
@@ -128,10 +130,15 @@ class TestTheRolesCarryDelete:
     def test_writing_material_is_unchanged(self, role):
         assert set(EDITING) <= permissions_of(role)
 
-    @pytest.mark.parametrize("model", STANDALONE_MODELS)
+    @pytest.mark.parametrize("model", UNDELETABLE_MODELS)
     @pytest.mark.parametrize("role", ["Content Editor", "Content Publisher"])
     def test_a_record_with_a_screen_of_its_own_still_cannot_be_deleted(self, role, model):
         assert f"learning.delete_{model}" not in permissions_of(role)
+
+    @pytest.mark.parametrize("model", ["question", "practiceexam"])
+    def test_only_a_publisher_may_delete_a_question_or_an_exam(self, model):
+        assert f"learning.delete_{model}" in permissions_of("Content Publisher")
+        assert f"learning.delete_{model}" not in permissions_of("Content Editor")
 
     @pytest.mark.parametrize("model", PROGRESS_MODELS)
     @pytest.mark.parametrize("role", ["Content Editor", "Content Publisher"])

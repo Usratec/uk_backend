@@ -131,7 +131,9 @@ def quiet_students(filters) -> Card | None:
 
 def difficult_chapter(filters) -> Card | None:
     rows = (
-        QuestionAttempt.objects.filter(created_at__gte=filters.start_at, created_at__lt=filters.end_at)
+        common.in_a_chapter(
+            QuestionAttempt.objects.filter(created_at__gte=filters.start_at, created_at__lt=filters.end_at)
+        )
         .values("question__chapter__title")
         .annotate(answers=Count("id"), wrong=Count("id", filter=Q(was_correct=False)))
         .filter(answers__gte=max(MIN_RECORDS, 10))

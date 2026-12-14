@@ -10,6 +10,7 @@ than in the admin screens.
 
 import hashlib
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 
@@ -18,10 +19,13 @@ from django.db.models import Count, Exists, Max, OuterRef, Q
 from django.utils import timezone
 
 from apps.core import audit, email, images
-from apps.core.models import PublishStatus
+from apps.core.models import DeletableModel, PublishStatus
 from apps.learning import hazard_detection, html
 from apps.learning.models import (
     AVAILABLE_CONTENT_TYPES,
+    CLIP_MOCK_USAGES,
+    CLIP_PRACTICE_USAGES,
+    QUESTION_PRACTICE_USAGES,
     Chapter,
     ContentType,
     Ebook,
@@ -41,6 +45,7 @@ from apps.learning.models import (
     Question,
     QuestionAttempt,
     QuestionType,
+    QuestionUsage,
     SavedQuestion,
     Sign,
     Subchapter,
@@ -82,9 +87,32 @@ def live(queryset, at=None):
     next Monday, and until then it stays out of sight.
     """
     at = at or timezone.now()
-    return queryset.filter(status=PublishStatus.PUBLISHED).filter(
+    showing = queryset.filter(status=PublishStatus.PUBLISHED).filter(
         Q(publish_from__isnull=True) | Q(publish_from__lte=at)
     )
+    if issubclass(queryset.model, DeletableModel):
+        showing = showing.filter(deleted_at__isnull=True)
+    return showing
+
+
+def practisable(queryset=None, at=None):
+    questions = Question.objects.all() if queryset is None else queryset
+    return live(questions, at).filter(chapter__isnull=False, usage__in=QUESTION_PRACTICE_USAGES)
+
+
+def for_practice(queryset):
+    return queryset.filter(usage__in=CLIP_PRACTICE_USAGES)
+
+
+def for_mock_tests(queryset):
+    return queryset.filter(usage__in=CLIP_MOCK_USAGES)
+
+
+def watchable(queryset, at=None):
+    in_a_lesson = live(LearningContent.objects.filter(hazard_clip=OuterRef("pk")), at).filter(
+        subchapter__in=live_subchapters(at=at)
+    )
+    return queryset.filter(Q(usage__in=CLIP_PRACTICE_USAGES) | Exists(in_a_lesson))
 
 
 def live_subchapters(queryset=None, at=None):
@@ -110,7 +138,8 @@ def live_lesson(slug: str, at=None):
 
 
 def live_content_of(subchapter: Subchapter, at=None):
-    return live(subchapter.content.all(), at)
+    showing = live(subchapter.content.all(), at)
+    return showing.exclude(content_type=ContentType.QUESTION, question__deleted_at__isnull=False)
 
 
 # --- Checks before anything reaches students -----------------------------------------------------
@@ -118,6 +147,9 @@ def live_content_of(subchapter: Subchapter, at=None):
 
 def problems_with(instance) -> list[str]:
     """Everything that would stop this being published. Empty means it is ready."""
+    if getattr(instance, "deleted_at", None) is not None:
+        return ["This has been deleted, so it cannot be published."]
+
     if isinstance(instance, Chapter):
         return _problems_with_chapter(instance)
     if isinstance(instance, Subchapter):
@@ -303,11 +335,20 @@ def warnings_about(instance) -> list[str]:
     if isinstance(instance, Subchapter):
         if not live_content_of(instance).exists():
             return ["Nothing in this subchapter is published yet, so students will see it empty."]
+    if isinstance(instance, Question):
+        chapter = instance.chapter
+        if chapter is None:
+            return [
+                "This question belongs to no chapter, so it will not appear in practice. "
+                "It can still be put in an exam or a lesson by hand."
+            ]
+        if instance.usage == QuestionUsage.MOCK:
+            return [
+                "This question is set to mock tests only, so it will not appear in "
+                f"'{chapter.title}' practice. It can still be put in an exam by hand."
+            ]
     if isinstance(instance, PracticeExam):
-        if instance.hazard_pass_mark is None and instance.hazard_clips.exists():
-            if not instance.questions.exists():
-                return ["This test is clips only and has no hazard pass mark, so every student will pass it."]
-            return ["This test has clips but no hazard pass mark, so students pass it on the questions alone."]
+        return _warnings_about_exam(instance)
     if isinstance(instance, Ebook):
         if instance.file_id is None and not ebook_sections(instance).exists():
             return ["No section of this book is published yet and it has no document, so students will see it empty."]
@@ -318,6 +359,27 @@ def warnings_about(instance) -> list[str]:
                 "This clip has no length, so clicking spread evenly across it will not be spotted.",
             ]
     return []
+
+
+def _warnings_about_exam(exam: PracticeExam) -> list[str]:
+    warnings = []
+    clips = list(exam.hazard_clips.all())
+
+    if exam.hazard_pass_mark is None and clips:
+        if not exam.questions.exists():
+            warnings.append("This test is clips only and has no hazard pass mark, so every student will pass it.")
+        else:
+            warnings.append("This test has clips but no hazard pass mark, so students pass it on the questions alone.")
+
+    kept_for_practice = [clip.title for clip in clips if not clip.in_mock_tests]
+    if kept_for_practice:
+        listed = ", ".join(kept_for_practice[:5])
+        warnings.append(
+            f"Some clips in this test are set to practice only: {listed}. "
+            "They are still sat here; set them to 'Mock tests' or 'Both', or take them out."
+        )
+
+    return warnings
 
 
 def problems_with_question(question: Question) -> list[str]:
@@ -370,7 +432,12 @@ def problems_with_exam(exam: PracticeExam) -> list[str]:
     elif not questions and not clips:
         problems.append("This exam has no questions or hazard clips yet. Add at least one of either.")
 
-    drafts = [question for question in questions if not question.is_published]
+    deleted = [question for question in questions if question.is_deleted]
+    if deleted:
+        listed = ", ".join(question.key for question in deleted[:5])
+        problems.append(f"Some questions have been deleted and need taking out of this exam: {listed}.")
+
+    drafts = [question for question in questions if not question.is_published and not question.is_deleted]
     if drafts:
         # Naming them, so staff can go and fix the right ones.
         listed = ", ".join(question.key for question in drafts[:5])
@@ -410,6 +477,8 @@ def _problems_with_content_body(content: LearningContent) -> list[str]:
     elif content.content_type == ContentType.QUESTION:
         if content.question is None:
             problems.append("No question has been chosen from the bank.")
+        elif content.question.is_deleted:
+            problems.append(f"The question '{content.question.key}' has been deleted. Choose another one.")
         elif not content.question.is_published:
             problems.append(f"The question '{content.question.key}' is not published yet.")
     elif content.content_type == ContentType.HAZARD:
@@ -478,6 +547,9 @@ def unpublish(*, actor, instance, reason: str = ""):
     if was == PublishStatus.DRAFT:
         return instance
 
+    if getattr(instance, "deleted_at", None) is not None:
+        return instance
+
     if isinstance(instance, LearningContent):
         Subchapter.objects.select_for_update().filter(pk=instance.subchapter_id).first()
 
@@ -496,6 +568,91 @@ def unpublish(*, actor, instance, reason: str = ""):
         reason=reason,
     )
     return instance
+
+
+def delete_permission_for(instance) -> str:
+    meta = instance._meta
+    return f"{meta.app_label}.delete_{meta.model_name}"
+
+
+@transaction.atomic
+def delete_content(*, actor, instance, reason: str = ""):
+    require_permission(actor, delete_permission_for(instance))
+
+    locked = type(instance).objects.order_by().select_for_update().filter(pk=instance.pk).first()
+    if locked is None or locked.is_deleted:
+        return locked or instance
+
+    was = locked.status
+    locked.deleted_at = timezone.now()
+    locked.status = PublishStatus.ARCHIVED
+    locked.save(update_fields=["deleted_at", "status", "updated_at"])
+
+    audit.record(
+        actor=actor,
+        action=f"learning.{locked._meta.model_name}.deleted",
+        target=locked,
+        changes={
+            "status": {"from": was, "to": PublishStatus.ARCHIVED},
+            "deleted_at": {"from": "", "to": locked.deleted_at.isoformat()},
+        },
+        reason=reason,
+    )
+    logger.info("%s deleted %s %s", getattr(actor, "email", "system"), locked._meta.model_name, locked.pk)
+
+    if isinstance(locked, Question):
+        _take_unpassable_exams_off_the_site(actor=actor, question=locked)
+
+    return locked
+
+
+def unpassable(exam: PracticeExam, at=None) -> bool:
+    asked = questions_in_exam(exam, at=at).count()
+    if not asked and not clips_in_exam(exam, at=at).exists():
+        return True
+    return asked < (exam.pass_mark or 0)
+
+
+def _take_unpassable_exams_off_the_site(*, actor, question: Question) -> list[PracticeExam]:
+    emptied = []
+    exams = PracticeExam.objects.filter(
+        exam_questions__question=question,
+        status=PublishStatus.PUBLISHED,
+        deleted_at__isnull=True,
+    ).select_for_update()
+
+    for exam in exams:
+        if not unpassable(exam):
+            continue
+
+        exam.status = PublishStatus.DRAFT
+        exam.save(update_fields=["status", "updated_at"])
+        audit.record(
+            actor=actor,
+            action="learning.practiceexam.unpublished",
+            target=exam,
+            changes={"status": {"from": PublishStatus.PUBLISHED, "to": PublishStatus.DRAFT}},
+            reason=f"The paper could no longer be passed after the question '{question.key}' was deleted.",
+        )
+        logger.info("Took exam %s off the site: it could not be passed after deleting %s", exam.pk, question.key)
+        emptied.append(exam)
+
+    return emptied
+
+
+def still_referring_to(question: Question) -> dict[str, list[str]]:
+    reduced: list[str] = []
+    broken: list[str] = []
+    for exam in PracticeExam.objects.filter(exam_questions__question=question, deleted_at__isnull=True):
+        (broken if unpassable(exam) else reduced).append(exam.title)
+
+    return {
+        "exams": sorted(reduced),
+        "unpassable": sorted(broken),
+        "lessons": sorted(
+            LearningContent.objects.filter(question=question).values_list("title", flat=True),
+        ),
+    }
 
 
 @transaction.atomic
@@ -856,7 +1013,7 @@ def student_view_of_question(question: Question) -> dict:
     return {
         "id": question.pk,
         "key": question.key,
-        "topic": question.chapter.slug,
+        "topic": question.chapter.slug if question.chapter is not None else None,
         "type": question.question_type,
         "prompt": question.prompt,
         "media": question_media_of(question),
@@ -1034,13 +1191,43 @@ def saved_result_of(attempt: MockAttempt) -> dict:
 
     saved.setdefault("questionsPassed", saved.get("passed", attempt.passed))
     saved.setdefault("hazardPassed", None)
+    saved["clips"] = [{"explanation": "", "clicks": [], **clip} for clip in saved.get("clips") or []]
 
+    return with_clip_videos(
+        {
+            **saved,
+            "attemptId": attempt.pk,
+            "timeTakenSeconds": attempt.time_taken_seconds,
+            "completedAt": attempt.created_at,
+            "exam": {"slug": attempt.exam.slug, "title": attempt.exam.title, "kind": attempt.exam.kind},
+        }
+    )
+
+
+NO_CLIP_VIDEO: dict = {"url": "", "playback": None, "subtitles": [], "thumbnailUrl": None}
+
+
+def with_clip_videos(result: dict) -> dict:
+    clips = result.get("clips") or []
+    if not clips:
+        return result
+
+    videos = clip_videos_for(clip["slug"] for clip in clips)
+    return {**result, "clips": [{**clip, **NO_CLIP_VIDEO, **videos.get(clip["slug"], {})} for clip in clips]}
+
+
+def clip_videos_for(slugs: Iterable[str]) -> dict[str, dict]:
+    clips = live(
+        HazardClip.objects.filter(slug__in=list(slugs)).select_related("media").prefetch_related("media__subtitles")
+    )
     return {
-        **saved,
-        "attemptId": attempt.pk,
-        "timeTakenSeconds": attempt.time_taken_seconds,
-        "completedAt": attempt.created_at,
-        "exam": {"slug": attempt.exam.slug, "title": attempt.exam.title, "kind": attempt.exam.kind},
+        clip.slug: {
+            "url": video_url_of(clip.media),
+            "playback": playback_of(clip.media),
+            "subtitles": subtitles_of(clip.media),
+            "thumbnailUrl": clip.thumbnail_url,
+        }
+        for clip in clips
     }
 
 
@@ -1114,10 +1301,11 @@ def _mark_clips(exam: PracticeExam, clicks: dict[str, list[float]]) -> tuple[lis
     top_score = 0
 
     for clip in clips_in_exam(exam):
-        marked = score_clip(clip, [float(moment) for moment in clicks.get(clip.slug) or []])
+        clicked_at = [float(moment) for moment in clicks.get(clip.slug) or []]
+        marked = score_clip(clip, clicked_at)
         score += marked["score"]
         top_score += marked["topScore"]
-        scored.append({"id": clip.pk, "slug": clip.slug, "title": clip.title, **marked})
+        scored.append({"id": clip.pk, "slug": clip.slug, "title": clip.title, "clicks": clicked_at, **marked})
 
     return scored, score, top_score
 
@@ -1409,13 +1597,17 @@ def mastery_by_chapter(student, chapters) -> dict[int, dict]:
         return {}
 
     totals = dict(
-        live(Question.objects.filter(chapter_id__in=chapter_ids)).values_list("chapter_id").annotate(total=Count("id"))
+        practisable(Question.objects.filter(chapter_id__in=chapter_ids))
+        .values_list("chapter_id")
+        .annotate(total=Count("id"))
     )
 
     # Distinct because a question answered correctly five times is one question learnt, which is
-    # the whole point of counting questions rather than attempts.
+    # the whole point of counting questions rather than attempts. Counted over the same bank the
+    # total is, so a question answered in an exam but kept out of practice cannot put mastery of
+    # a chapter past 100%.
     learnt = dict(
-        attempts_on_live_questions(student)
+        QuestionAttempt.objects.filter(student=student, question__in=practisable())
         .filter(was_correct=True, question__chapter_id__in=chapter_ids)
         .values_list("question__chapter_id")
         .annotate(learnt=Count("question_id", distinct=True))
@@ -1431,18 +1623,18 @@ def _mastery(learnt: int, total: int) -> dict:
 
 
 def mastery_of(student, chapter: Chapter) -> dict:
-    """How much of a chapter's question bank the student has got right at least once.
+    """How much of a chapter's practice bank the student has got right at least once.
 
     Counted over questions rather than attempts, so answering the same question ten times does
     not look like progress, and a question answered right once stays counted even if a later
     attempt was wrong — this is "have you learnt it", not "how are you doing today".
     """
-    total = live(Question.objects.filter(chapter=chapter)).count()
+    total = practisable(Question.objects.filter(chapter=chapter)).count()
     if not total:
         return {"mastery": 0, "questions": 0}
 
     learnt = (
-        attempts_on_live_questions(student)
+        QuestionAttempt.objects.filter(student=student, question__in=practisable())
         .filter(was_correct=True, question__chapter=chapter)
         .values("question_id")
         .distinct()
@@ -1539,7 +1731,10 @@ def progress_summary(student) -> dict:
     attempts = attempts_on_live_questions(student)
     answered = attempts.values("question_id").distinct().count()
     learnt = attempts.filter(was_correct=True).values("question_id").distinct().count()
-    bank = live(Question.objects.all()).count()
+    bank = practisable().count()
+    bank_learnt = (
+        attempts.filter(was_correct=True, question__in=practisable()).values("question_id").distinct().count()
+    )
     sittings = MockAttempt.objects.filter(student=student)
     mocks = sittings.filter(exam__kind=ExamKind.MOCK)
     practices = sittings.filter(exam__kind=ExamKind.PRACTICE)
@@ -1554,7 +1749,7 @@ def progress_summary(student) -> dict:
         "lastStudiedOn": days[0] if days else None,
         "questionsAnswered": answered,
         "questionsLearnt": learnt,
-        "mastery": round(learnt * 100 / bank) if bank else 0,
+        "mastery": round(bank_learnt * 100 / bank) if bank else 0,
         "lessonsCompleted": LessonProgress.objects.filter(student=student).count(),
         "sectionsRead": EbookSectionProgress.objects.filter(student=student).count(),
         "mockAttempts": mocks.count(),
@@ -1599,6 +1794,9 @@ def student_view_of_clip(clip: HazardClip, stats: dict | None = None) -> dict:
 
     The hazard count and top score are also held back until the student has attempted the clip at
     least once (UK-227): topScore is five per hazard, so either field would give the count away.
+    The explanation is held back for the same reason — it describes the hazards, so reading it
+    beforehand would be reading the answer, exactly as a question's explanation waits for an
+    answer.
     """
     view = {
         "slug": clip.slug,
@@ -1615,6 +1813,7 @@ def student_view_of_clip(clip: HazardClip, stats: dict | None = None) -> dict:
         if stats["attempts"] > 0:
             view["hazards"] = clip.windows.count()
             view["topScore"] = clip.top_score
+            view["explanation"] = clip.explanation
     return view
 
 
@@ -1654,6 +1853,7 @@ def score_clip(clip: HazardClip, clicked_at: list[float]) -> dict:
         "voidReason": verdict.reason or None,
         # Revealed now the attempt is over, so the student can see what they missed and when.
         "hazards": hazards,
+        "explanation": clip.explanation,
     }
 
 
