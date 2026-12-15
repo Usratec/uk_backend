@@ -286,17 +286,34 @@ class TestSittingAMockTestWithClips:
         assert "startsAt" not in str(response.data)
         assert "Hazard 1" not in str(response.data)
 
-    def test_the_summary_says_what_the_clips_are_worth(self, api, student, mock_with_clips):
+    def test_the_summary_says_how_many_clips_but_not_what_they_are_worth(self, api, student, mock_with_clips):
         exam = sign_in(api, student()).get(exam_url("mock-1")).data["exam"]
 
         assert exam["clipCount"] == 2
-        assert exam["hazardMaxScore"] == 10
+        assert exam["hazardMaxScore"] is None
+        assert exam["questionCount"] == 2
+        assert exam["passMark"] == 2
+        assert exam["timeLimitSeconds"] == 3420
+        assert exam["attempts"] == 0
+        assert exam["bestPercent"] == 0
+        assert exam["lastAttemptId"] is None
 
-    def test_the_listing_says_so_too(self, api, student, mock_with_clips):
+    def test_the_listing_withholds_it_too(self, api, student, mock_with_clips):
         listed = sign_in(api, student()).get(EXAMS_URL).data["exams"][0]
 
         assert listed["clipCount"] == 2
+        assert listed["hazardMaxScore"] is None
+
+    def test_what_the_clips_are_worth_is_given_once_the_paper_has_been_sat(self, api, student, mock_with_clips):
+        learner = student()
+        sign_in(api, learner).post(submit_url("mock-1"), {"answers": {}}, format="json")
+
+        listed = sign_in(api, learner).get(EXAMS_URL).data["exams"][0]
+        started = sign_in(api, learner).get(exam_url("mock-1")).data["exam"]
+
+        assert listed["attempts"] == 1
         assert listed["hazardMaxScore"] == 10
+        assert started["hazardMaxScore"] == 10
 
     def test_a_question_only_test_still_works(self, api, student, live_exam):
         """Every exam that existed before clips did is one of these."""
@@ -305,7 +322,7 @@ class TestSittingAMockTestWithClips:
         assert response.status_code == 200
         assert response.data["clips"] == []
         assert response.data["exam"]["clipCount"] == 0
-        assert response.data["exam"]["hazardMaxScore"] == 0
+        assert response.data["exam"]["hazardMaxScore"] is None
         assert [question["key"] for question in response.data["questions"]] == ["first", "second"]
 
     def test_a_draft_clip_is_not_offered(self, api, student, mock_with_clips, publisher):
@@ -338,7 +355,7 @@ class TestSittingAMockTestWithClips:
         with CaptureQueriesContext(connection) as six_clips:
             response = learner.get(EXAMS_URL)
 
-        assert response.data["exams"][0]["hazardMaxScore"] == 50
+        assert response.data["exams"][0]["clipCount"] == 6
         assert len(six_clips.captured_queries) == len(two_clips.captured_queries)
 
 
@@ -368,7 +385,7 @@ class TestSittingAClipOnlyPracticeExam:
         assert [exam["slug"] for exam in listed] == ["hazard-drill"]
         assert listed[0]["questionCount"] == 0
         assert listed[0]["clipCount"] == 1
-        assert listed[0]["hazardMaxScore"] == 5
+        assert listed[0]["hazardMaxScore"] is None
 
     def test_the_paper_is_served_with_no_question_half(self, api, student, hazard_drill):
         response = sign_in(api, student()).get(exam_url("hazard-drill"))

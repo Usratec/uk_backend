@@ -5,10 +5,12 @@ wall of styling from Word. These tests pin what survives and what does not.
 """
 
 import pytest
+from django.urls import reverse
 
 from apps.learning import html
 from apps.learning.html import clean, is_empty
 from apps.learning.models import LearningContent
+from apps.learning.tests.conftest import sign_in
 
 
 class TestWhatSurvives:
@@ -100,6 +102,93 @@ class TestCleaningOnSave:
 
         content.refresh_from_db()
         assert "onmouseover" not in content.body_html
+
+    def test_an_ebook_section_is_cleaned_the_same_way(self, make_ebook, make_section):
+        section = make_section(make_ebook(file=None), body_html="<p>Hi</p><script>bad()</script>")
+
+        section.refresh_from_db()
+        assert section.body_html == "<p>Hi</p>"
+
+
+DANGEROUS = (
+    "<h2>Signs</h2>"
+    "<p><strong>Stop</strong> means stop.</p>"
+    "<script>steal()</script>"
+    '<p onclick="x()">Tap</p>'
+    '<a href="javascript:alert(1)">Trap</a>'
+    '<iframe src="https://evil.test"></iframe>'
+    "<ul><li>Café — 30 mph</li></ul>"
+    '<img src="x" onerror="alert(1)">'
+    "<p>&lt;script&gt;nested&lt;/script&gt;</p>"
+    "<p>unclosed"
+)
+
+MADE_SAFE = (
+    "<h2>Signs</h2>"
+    "<p><strong>Stop</strong> means stop.</p>"
+    "<p>Tap</p>"
+    '<a rel="noopener noreferrer">Trap</a>'
+    "<ul><li>Café — 30 mph</li></ul>"
+    '<img src="x">'
+    "<p>&lt;script&gt;nested&lt;/script&gt;</p>"
+    "<p>unclosed</p>"
+)
+
+
+@pytest.mark.django_db
+class TestWhatTheLessonEndpointServes:
+    def served(self, api, student, subchapter):
+        response = sign_in(api, student()).get(reverse("learn-lesson", args=[subchapter.slug]))
+        return response.data["lesson"]["blocks"]
+
+    def test_the_html_block_is_served_clean(self, api, student, published_tree):
+        _, subchapter, content = published_tree
+        content.body_html = DANGEROUS
+        content.save()
+
+        blocks = self.served(api, student, subchapter)
+
+        assert blocks[0]["html"] == MADE_SAFE
+        for forbidden in ("<script", "onclick", "onerror", "javascript:", "<iframe"):
+            assert forbidden not in blocks[0]["html"]
+
+    def test_lesson_text_with_nothing_in_it_is_served_as_an_empty_string(self, api, student, published_tree):
+        _, subchapter, content = published_tree
+        content.body_html = ""
+        content.save()
+
+        assert self.served(api, student, subchapter)[0]["html"] == ""
+
+
+@pytest.mark.django_db
+class TestWhatTheEbookEndpointServes:
+    def blocks(self, api, student):
+        response = sign_in(api, student()).get(reverse("learn-ebook-detail", args=["study-guide"]))
+        return response.data["sections"][0]["blocks"]
+
+    def test_a_section_is_served_clean(self, api, student, read_online):
+        section = read_online.sections.get()
+        section.body_html = DANGEROUS
+        section.save()
+
+        blocks = self.blocks(api, student)
+
+        assert blocks[0]["html"] == MADE_SAFE
+        for forbidden in ("<script", "onclick", "onerror", "javascript:", "<iframe"):
+            assert forbidden not in blocks[0]["html"]
+
+    def test_a_script_between_two_sign_markers_is_removed_from_every_piece(self, api, student, read_online, sign):
+        section = read_online.sections.get()
+        section.body_html = (
+            '<p>Before.<script>a()</script></p><p>[signs: give-way | Common signs]</p><p onclick="b()">After.</p>'
+        )
+        section.save()
+
+        blocks = self.blocks(api, student)
+
+        assert [block["type"] for block in blocks] == ["html", "signs", "html"]
+        assert blocks[0]["html"] == "<p>Before.</p>"
+        assert blocks[2]["html"] == "<p>After.</p>"
 
 
 class TestSplittingOnSigns:
