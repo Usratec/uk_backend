@@ -819,7 +819,7 @@ def _exam_summary(
         "hazardPassMark": exam.hazard_pass_mark,
         "timeLimitSeconds": exam.time_limit_seconds,
         "clipCount": hazards.get("clipCount", 0),
-        "hazardMaxScore": hazards.get("hazardMaxScore", 0),
+        "hazardMaxScore": hazards.get("hazardMaxScore", 0) if history.get("attempts") else None,
         **history,
     }
 

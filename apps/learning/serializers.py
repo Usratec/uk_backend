@@ -793,7 +793,13 @@ class ExamSummarySerializer(serializers.Serializer):
         help_text="How many hazard clips are sat after the questions. 0 for a question-only paper."
     )
     hazardMaxScore = serializers.IntegerField(  # noqa: N815
-        help_text="The most the clips can score: five per hazard. 0 for a question-only paper."
+        allow_null=True,
+        help_text=(
+            "The most the clips can score: five per hazard. 0 for a question-only paper. Null "
+            "until this student has sat the exam, because the figure counts the hazards the paper "
+            "is asking them to find. The results and /api/learn/exam-attempts/ carry it once "
+            "they have."
+        ),
     )
     attempts = serializers.IntegerField(help_text="How many times this student has sat it. 0 until they do.")
     bestPercent = serializers.IntegerField(  # noqa: N815
