@@ -47,6 +47,8 @@ from apps.learning.models import (
     EbookEdition,
     EbookSection,
     ExamKind,
+    ExamSession,
+    ExamSessionStatus,
     HazardClip,
     MockAttempt,
     PracticeExam,
@@ -70,6 +72,10 @@ from apps.learning.serializers import (
     ExamDetailResponseSerializer,
     ExamListResponseSerializer,
     ExamResultResponseSerializer,
+    ExamSessionConflictResponseSerializer,
+    ExamSessionListResponseSerializer,
+    ExamSessionProgressSerializer,
+    ExamSessionResponseSerializer,
     ExamSubmissionSerializer,
     HazardAttemptRequestSerializer,
     HazardAttemptResponseSerializer,
@@ -93,6 +99,7 @@ from apps.learning.throttling import EbookSampleRequestThrottle
 
 PLAN_NEEDED = "An active plan is needed for this"
 NO_SITTINGS_LEFT = "No mock tests left. Buy more to sit another."
+STALE_SESSION = "This sitting was saved from another device. Resume from the progress returned here."
 # The modes the practice endpoint accepts. The ones that depend on past attempts are accepted
 # but practise everything, because progress is not recorded yet.
 MODES = ["random", "topic", "mistakes", "weak", "saved", "review"]
@@ -928,6 +935,7 @@ class ExamDetailView(APIView):
             return no_sittings_left()
 
         clips = list(services.clips_in_exam(exam))
+        session = trial_progress.open_exam_session(student, exam)
 
         return Response(
             {
@@ -940,6 +948,7 @@ class ExamDetailView(APIView):
                 "questions": [services.student_view_of_question(question) for question in asked],
                 "signs": sign_map(_sign_codes_in(asked)),
                 "clips": [services.student_view_of_clip(clip) for clip in clips],
+                "session": services.exam_session_view(session) if session is not None else None,
             }
         )
 
@@ -997,6 +1006,89 @@ class ExamSubmitView(APIView):
         trial_content.reconcile(student)
 
         return Response(services.with_clip_videos({**result, "attemptId": attempt_id, "timeTakenSeconds": time_taken}))
+
+
+class ExamSessionListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        operation_id="listExamSessions",
+        summary="Your unfinished exam sittings",
+        responses={200: ExamSessionListResponseSerializer},
+    )
+    def get(self, request: Request) -> Response:
+        student = cast(User, request.user)
+        sessions = services.unfinished_exam_sessions(student)
+        return Response({"sessions": [services.exam_session_view(session) for session in sessions]})
+
+
+def _open_session_of(student, session_id: int):
+    return (
+        ExamSession.objects.select_related("exam")
+        .filter(pk=session_id, student=student, status=ExamSessionStatus.IN_PROGRESS)
+        .first()
+    )
+
+
+class ExamSessionProgressView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        operation_id="saveExamSessionProgress",
+        summary="Save progress in an unfinished exam sitting",
+        request=ExamSessionProgressSerializer,
+        responses={
+            200: ExamSessionResponseSerializer,
+            404: DetailSerializer,
+            409: ExamSessionConflictResponseSerializer,
+        },
+    )
+    def post(self, request: Request, session_id: int) -> Response:
+        student = cast(User, request.user)
+        session = _open_session_of(student, session_id)
+        if session is None:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        sent = ExamSessionProgressSerializer(data=request.data)
+        sent.is_valid(raise_exception=True)
+        progress = sent.validated_data
+
+        try:
+            saved = services.save_exam_session_progress(
+                session=session,
+                answers=progress.get("answers"),
+                hazard_clicks=progress.get("hazardClicks"),
+                current_index=progress.get("currentIndex"),
+                elapsed_seconds=progress.get("elapsedSeconds"),
+                revision=progress.get("revision"),
+            )
+        except services.StaleSessionError:
+            session.refresh_from_db()
+            return Response(
+                {"detail": STALE_SESSION, "session": services.exam_session_view(session)},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        saved.exam = session.exam
+        return Response({"session": services.exam_session_view(saved)})
+
+
+class ExamSessionAbandonView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        operation_id="abandonExamSession",
+        summary="Give up an unfinished exam sitting",
+        request=None,
+        responses={200: ExamSessionResponseSerializer, 404: DetailSerializer},
+    )
+    def post(self, request: Request, session_id: int) -> Response:
+        student = cast(User, request.user)
+        session = _open_session_of(student, session_id)
+        if session is None:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response({"session": services.exam_session_view(services.abandon_exam_session(session))})
 
 
 class ExamAttemptListView(APIView):

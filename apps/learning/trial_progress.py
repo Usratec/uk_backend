@@ -51,6 +51,13 @@ def record_sitting(learner, exam: PracticeExam, result: dict, time_taken_seconds
     return None, taken
 
 
+def open_exam_session(learner, exam: PracticeExam):
+    user = account_of(learner)
+    if user is None:
+        return None
+    return services.open_exam_session(user, exam)
+
+
 def record_answer(learner, question, correct: bool) -> None:
     user = account_of(learner)
     if user is None:
@@ -150,6 +157,8 @@ def progress_summary(learner) -> dict:
 
     return {
         "streak": 0,
+        "longestStreak": 0,
+        "badges": [],
         "studyDays": len({row.recorded_at.date() for row in rows}),
         "lastStudiedOn": max((row.recorded_at.date() for row in rows), default=None),
         "questionsAnswered": 0,

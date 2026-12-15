@@ -775,6 +775,144 @@ class MockAttempt(TimestampedModel):
         return max(self.total - self.score - self.unanswered, 0)
 
 
+class ExamSessionStatus(models.TextChoices):
+    IN_PROGRESS = "in_progress", "In progress"
+    COMPLETED = "completed", "Completed"
+    ABANDONED = "abandoned", "Abandoned"
+
+
+class ExamSession(TimestampedModel):
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="exam_sessions")
+    exam = models.ForeignKey(PracticeExam, on_delete=models.CASCADE, related_name="sessions")
+    status = models.CharField(
+        max_length=16,
+        choices=ExamSessionStatus.choices,
+        default=ExamSessionStatus.IN_PROGRESS,
+        help_text="Whether this sitting is still open, was submitted, or was given up.",
+    )
+    started_at = models.DateTimeField(default=timezone.now, help_text="When the student opened the paper.")
+    finished_at = models.DateTimeField(
+        null=True, blank=True, help_text="When it was submitted or abandoned. Empty while it is still open."
+    )
+    attempt = models.OneToOneField(
+        MockAttempt,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="session",
+        help_text="The marked paper this sitting became. Empty until it is submitted.",
+    )
+    answers = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text='The option ids chosen so far, keyed by the question\'s id, e.g. {"12": ["a"]}.',
+    )
+    hazard_clicks = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text='The clicks made so far, keyed by the clip\'s slug, e.g. {"country-lane": [4.2]}.',
+    )
+    current_index = models.PositiveSmallIntegerField(
+        default=0, help_text="Which question the student was on, counted from zero."
+    )
+    elapsed_seconds = models.PositiveIntegerField(
+        default=0, help_text="How long the questions have taken so far, as the device last reported it."
+    )
+    revision = models.PositiveIntegerField(
+        default=0,
+        help_text="Counts up on every save, so a device sending older progress than the server holds is refused.",
+    )
+
+    class Meta:
+        ordering = ["-started_at", "-id"]
+        verbose_name = "exam sitting in progress"
+        verbose_name_plural = "exam sittings in progress"
+        indexes = [models.Index(fields=["student", "status", "-started_at"])]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["student", "exam"],
+                condition=models.Q(status="in_progress"),
+                name="one_open_exam_session_per_exam",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.student} · {self.exam.title} · {self.get_status_display()}"
+
+    @property
+    def answered_count(self) -> int:
+        return len([chosen for chosen in (self.answers or {}).values() if chosen])
+
+
+class StudyStreak(models.Model):
+    student = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="study_streak", primary_key=True
+    )
+    current_days = models.PositiveIntegerField(default=0, help_text="Days in a row studied, as last counted.")
+    longest_days = models.PositiveIntegerField(
+        default=0, help_text="The longest run of days ever studied. This never goes down."
+    )
+    last_study_date = models.DateField(null=True, blank=True, help_text="The most recent day with any study on it.")
+    counted_on = models.DateField(
+        null=True, blank=True, help_text="The day the streak was last recounted, so it is recounted once a day."
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "study streak"
+        verbose_name_plural = "study streaks"
+
+    def __str__(self) -> str:
+        return f"{self.student} · {self.current_days} days ({self.longest_days} best)"
+
+
+class Badge(TimestampedModel):
+    key = models.SlugField(
+        max_length=32,
+        unique=True,
+        help_text="What the app asks for this badge by, e.g. on_a_roll. Changing it hides the badge from the app.",
+    )
+    label = models.CharField(max_length=64, help_text="The badge's name as the app shows it, e.g. On a Roll.")
+    streak_days = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1)],
+        verbose_name="days in a row",
+        help_text=(
+            "How many days in a row earn it. A learner earns it the first time their longest streak reaches this."
+        ),
+    )
+    is_active = models.BooleanField(
+        default=True,
+        verbose_name="awarded",
+        help_text="Untick to stop awarding it. Learners who already earned it keep it.",
+    )
+    order = models.PositiveSmallIntegerField(default=0, help_text="Where it sits in the list the app is given.")
+
+    class Meta:
+        ordering = ["order", "streak_days", "id"]
+
+    def __str__(self) -> str:
+        return f"{self.label} ({self.streak_days} days)"
+
+
+class EarnedBadge(models.Model):
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="earned_badges")
+    badge = models.ForeignKey(
+        Badge,
+        on_delete=models.PROTECT,
+        related_name="earned",
+        help_text="Which badge was earned. Refused for deletion while anybody holds it.",
+    )
+    earned_at = models.DateTimeField(default=timezone.now, help_text="When they first earned it.")
+
+    class Meta:
+        ordering = ["earned_at", "id"]
+        indexes = [models.Index(fields=["student", "earned_at"])]
+        constraints = [models.UniqueConstraint(fields=["student", "badge"], name="one_row_per_earned_badge")]
+
+    def __str__(self) -> str:
+        return f"{self.student} · {self.badge.label}"
+
+
 class LessonProgress(models.Model):
     """That a student has finished a subchapter.
 

@@ -6,7 +6,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 
 from apps.accounts.cabinet_services import MAX_PHOTO_BYTES
-from apps.accounts.models import ConfidenceLevel, User
+from apps.accounts.models import DEFAULT_DAILY_GOAL_MINUTES, ConfidenceLevel, User
 
 pytestmark = pytest.mark.django_db
 
@@ -39,6 +39,7 @@ class TestRead:
             "postcode",
             "theory_test_date",
             "confidence_level",
+            "daily_goal_minutes",
             "marketing_email_opt_in",
             "photo_url",
             "has_google_auth",
@@ -52,6 +53,9 @@ class TestRead:
         assert body["theory_test_date"] is None
         assert body["confidence_level"] == ""
         assert body["photo_url"] is None
+
+    def test_a_profile_with_no_saved_daily_goal_reads_the_default(self, authenticated_api):
+        assert authenticated_api.get(PROFILE_URL).data["daily_goal_minutes"] == DEFAULT_DAILY_GOAL_MINUTES
 
     def test_marketing_opt_in_defaults_to_false(self, authenticated_api, user):
         assert authenticated_api.get(PROFILE_URL).data["marketing_email_opt_in"] is False
@@ -90,6 +94,64 @@ class TestUpdate:
         assert response.status_code == 400
         user.refresh_from_db()
         assert user.theory_test_date is None
+
+    @pytest.mark.parametrize("minutes", [5, 10, 15, 20])
+    def test_every_daily_goal_the_app_offers_is_accepted(self, authenticated_api, user, minutes):
+        response = authenticated_api.patch(PROFILE_URL, {"daily_goal_minutes": minutes}, format="json")
+
+        assert response.status_code == 200
+        assert response.data["daily_goal_minutes"] == minutes
+        user.refresh_from_db()
+        assert user.daily_goal_minutes == minutes
+
+    def test_the_saved_daily_goal_comes_back_on_the_next_request(self, authenticated_api):
+        authenticated_api.patch(PROFILE_URL, {"daily_goal_minutes": 20}, format="json")
+
+        assert authenticated_api.get(PROFILE_URL).data["daily_goal_minutes"] == 20
+
+    def test_the_latest_daily_goal_wins(self, authenticated_api, user):
+        for minutes in (5, 20, 15):
+            authenticated_api.patch(PROFILE_URL, {"daily_goal_minutes": minutes}, format="json")
+
+        user.refresh_from_db()
+        assert user.daily_goal_minutes == 15
+
+    @pytest.mark.parametrize("minutes", [0, 4, 61, -5])
+    def test_a_daily_goal_outside_what_is_allowed_is_rejected(self, authenticated_api, user, minutes):
+        response = authenticated_api.patch(PROFILE_URL, {"daily_goal_minutes": minutes}, format="json")
+
+        assert response.status_code == 400
+        assert "daily_goal_minutes" in response.data
+        user.refresh_from_db()
+        assert user.daily_goal_minutes == DEFAULT_DAILY_GOAL_MINUTES
+
+    def test_a_daily_goal_that_is_not_a_number_is_rejected(self, authenticated_api, user):
+        response = authenticated_api.patch(PROFILE_URL, {"daily_goal_minutes": "ten"}, format="json")
+
+        assert response.status_code == 400
+        user.refresh_from_db()
+        assert user.daily_goal_minutes == DEFAULT_DAILY_GOAL_MINUTES
+
+    def test_saving_a_daily_goal_leaves_the_rest_of_the_profile_alone(self, authenticated_api, user):
+        authenticated_api.patch(
+            PROFILE_URL, {"postcode": "sw1a1aa", "first_name": "Alex", "theory_test_date": "2027-03-04"}, format="json"
+        )
+
+        authenticated_api.patch(PROFILE_URL, {"daily_goal_minutes": 15}, format="json")
+
+        user.refresh_from_db()
+        assert user.daily_goal_minutes == 15
+        assert user.postcode == "SW1A 1AA"
+        assert user.first_name == "Alex"
+        assert user.theory_test_date == date(2027, 3, 4)
+
+    def test_saving_another_field_leaves_the_daily_goal_alone(self, authenticated_api, user):
+        authenticated_api.patch(PROFILE_URL, {"daily_goal_minutes": 20}, format="json")
+
+        authenticated_api.patch(PROFILE_URL, {"postcode": "sw1a1aa"}, format="json")
+
+        user.refresh_from_db()
+        assert user.daily_goal_minutes == 20
 
     @pytest.mark.parametrize("choice", ConfidenceLevel.values)
     def test_every_confidence_choice_is_accepted(self, authenticated_api, user, choice):

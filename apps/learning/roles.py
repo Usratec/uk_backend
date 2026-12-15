@@ -27,6 +27,7 @@ CONTENT_MODELS = (
     "examhazardclip",
     "ebook",
     "ebooksection",
+    "badge",
 )
 
 # What students have done. Looked at, never edited, so only the view permission is granted —
@@ -34,6 +35,9 @@ CONTENT_MODELS = (
 PROGRESS_MODELS = (
     "questionattempt",
     "mockattempt",
+    "examsession",
+    "studystreak",
+    "earnedbadge",
     "lessonprogress",
     "videoprogress",
     "savedquestion",

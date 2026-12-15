@@ -34,8 +34,10 @@ from apps.learning.models import (
     AVAILABLE_CONTENT_TYPES,
     MEDIA_KIND_TYPES,
     UNFINISHED_UPLOAD_STATUSES,
+    Badge,
     Chapter,
     ContentType,
+    EarnedBadge,
     Ebook,
     EbookSampleRequest,
     EbookSection,
@@ -43,6 +45,7 @@ from apps.learning.models import (
     ExamHazardClip,
     ExamKind,
     ExamQuestion,
+    ExamSession,
     HazardAttempt,
     HazardClip,
     HazardWindow,
@@ -57,6 +60,7 @@ from apps.learning.models import (
     QuestionOption,
     SavedQuestion,
     Sign,
+    StudyStreak,
     Subchapter,
     Subtitle,
     VideoProcessingStatus,
@@ -1074,6 +1078,83 @@ class MockAttemptAdmin(ReadOnlyAdmin):
         if verdict is None:
             return "Not judged — no pass mark was set for the clips."
         return "Passed" if verdict else "Failed"
+
+
+@admin.register(ExamSession)
+class ExamSessionAdmin(ReadOnlyAdmin):
+    list_display = ["student", "exam", "status", "answered", "current_index", "started_at", "finished_at"]
+    list_filter = ["status", "exam", "started_at"]
+    search_fields = ["student__email", "exam__title"]
+    list_select_related = ["student", "exam"]
+    date_hierarchy = "started_at"
+    readonly_fields = [
+        "student",
+        "exam",
+        "status",
+        "started_at",
+        "finished_at",
+        "attempt",
+        "answers",
+        "hazard_clicks",
+        "current_index",
+        "elapsed_seconds",
+        "revision",
+    ]
+
+    @admin.display(description="Answered")
+    def answered(self, session: ExamSession) -> str:
+        return str(session.answered_count)
+
+
+@admin.register(StudyStreak)
+class StudyStreakAdmin(ReadOnlyAdmin):
+    list_display = ["student", "current_days", "longest_days", "last_study_date", "updated_at"]
+    list_filter = ["last_study_date"]
+    search_fields = ["student__email"]
+    list_select_related = ["student"]
+    readonly_fields = ["student", "current_days", "longest_days", "last_study_date", "counted_on", "updated_at"]
+
+
+@admin.register(Badge)
+class BadgeAdmin(PermissionRequiredAdminMixin, admin.ModelAdmin):
+    list_display = ["label", "key", "streak_days", "is_active", "order", "holders"]
+    list_editable = ["streak_days", "is_active", "order"]
+    list_filter = ["is_active"]
+    search_fields = ["label", "key"]
+    ordering = ["order", "streak_days"]
+    fieldsets = (
+        (None, {"fields": ("label", "key", "order")}),
+        (
+            "How it is earned",
+            {
+                "fields": ("streak_days", "is_active"),
+                "description": (
+                    "A learner earns the badge the first time their longest streak reaches this many "
+                    "days. Raising it never takes the badge off anybody who already has it; lowering "
+                    "it awards it to those who qualify the next time they study."
+                ),
+            },
+        ),
+    )
+
+    @admin.display(description="Learners holding it")
+    def holders(self, badge: Badge) -> str:
+        return str(badge.earned.count())
+
+    def has_delete_permission(self, request: HttpRequest, obj=None) -> bool:
+        if obj is not None and obj.earned.exists():
+            return False
+        return super().has_delete_permission(request, obj)
+
+
+@admin.register(EarnedBadge)
+class EarnedBadgeAdmin(ReadOnlyAdmin):
+    list_display = ["student", "badge", "earned_at"]
+    list_filter = ["badge", "earned_at"]
+    search_fields = ["student__email", "badge__label"]
+    list_select_related = ["student", "badge"]
+    date_hierarchy = "earned_at"
+    readonly_fields = ["student", "badge", "earned_at"]
 
 
 @admin.register(LessonProgress)

@@ -4,13 +4,17 @@ from datetime import timedelta
 from uuid import uuid4
 
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
-from django.core.validators import RegexValidator
+from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 from django.db.models.functions import Lower
 from django.utils import timezone
 
 from apps.core.fields import SanitizedImageField
 from apps.core.models import TimestampedModel
+
+DEFAULT_DAILY_GOAL_MINUTES = 10
+MIN_DAILY_GOAL_MINUTES = 5
+MAX_DAILY_GOAL_MINUTES = 60
 
 
 class AuthMethod(models.TextChoices):
@@ -105,6 +109,15 @@ class User(AbstractBaseUser, PermissionsMixin, TimestampedModel):
         choices=ConfidenceLevel.choices,
         blank=True,
         help_text="How ready the learner says they feel. Empty means they have not said.",
+    )
+    daily_goal_minutes = models.PositiveSmallIntegerField(
+        default=DEFAULT_DAILY_GOAL_MINUTES,
+        validators=[MinValueValidator(MIN_DAILY_GOAL_MINUTES), MaxValueValidator(MAX_DAILY_GOAL_MINUTES)],
+        verbose_name="daily goal (minutes)",
+        help_text=(
+            f"Minutes a day the learner aims to study, {MIN_DAILY_GOAL_MINUTES}–{MAX_DAILY_GOAL_MINUTES}. "
+            f"The app offers 5, 10, 15 and 20; the default is {DEFAULT_DAILY_GOAL_MINUTES}."
+        ),
     )
     marketing_email_opt_in = models.BooleanField(
         default=False,

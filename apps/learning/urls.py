@@ -75,6 +75,17 @@ urlpatterns = [
     path("learn/exams/", api.ExamListView.as_view(), name="learn-exams"),
     path("learn/exams/<slug:slug>/", api.ExamDetailView.as_view(), name="learn-exam"),
     path("learn/exams/<slug:slug>/submit/", api.ExamSubmitView.as_view(), name="learn-exam-submit"),
+    path("learn/exam-sessions/", api.ExamSessionListView.as_view(), name="learn-exam-sessions"),
+    path(
+        "learn/exam-sessions/<int:session_id>/progress/",
+        api.ExamSessionProgressView.as_view(),
+        name="learn-exam-session-progress",
+    ),
+    path(
+        "learn/exam-sessions/<int:session_id>/abandon/",
+        api.ExamSessionAbandonView.as_view(),
+        name="learn-exam-session-abandon",
+    ),
     path("learn/exam-attempts/", api.AllExamAttemptsView.as_view(), name="learn-exam-attempts-all"),
     path("learn/exams/<slug:slug>/attempts/", api.ExamAttemptListView.as_view(), name="learn-exam-attempts"),
     path("learn/exam-attempts/<int:attempt_id>/", api.ExamAttemptView.as_view(), name="learn-exam-attempt"),

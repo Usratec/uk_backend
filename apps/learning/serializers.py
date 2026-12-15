@@ -22,6 +22,7 @@ from rest_framework import serializers
 from apps.entitlements.models import TRIAL_STATUS_CHOICES
 from apps.learning.models import (
     ExamKind,
+    ExamSessionStatus,
     HazardVoidReason,
     QuestionType,
     SignCategory,
@@ -31,6 +32,8 @@ from apps.learning.models import (
 from apps.learning.offline import ERROR_CODES, MAX_BACKDATE, MAX_OPTIONS_PER_ANSWER, Error
 
 MAX_CLICKS_PER_SUBMISSION = 500
+MAX_SESSION_ANSWERS = 200
+MAX_SESSION_CLIPS = 50
 
 
 class AwareDateTimeField(serializers.DateTimeField):
@@ -819,6 +822,69 @@ class ExamListResponseSerializer(serializers.Serializer):
     )
 
 
+class ExamSessionSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    examSlug = serializers.SlugField()  # noqa: N815
+    examTitle = serializers.CharField()  # noqa: N815
+    examKind = serializers.ChoiceField(choices=ExamKind.choices)  # noqa: N815
+    status = serializers.ChoiceField(choices=ExamSessionStatus.choices)
+    startedAt = serializers.DateTimeField()  # noqa: N815
+    finishedAt = serializers.DateTimeField(allow_null=True)  # noqa: N815
+    answers = serializers.DictField(
+        child=serializers.ListField(child=serializers.CharField()),
+        help_text='The option ids saved so far, keyed by the question\'s `id`, e.g. {"12": ["a"]}.',
+    )
+    hazardClicks = serializers.DictField(child=click_times(), help_text="The clicks saved so far, by clip slug.")  # noqa: N815
+    currentIndex = serializers.IntegerField(help_text="The question the student was on, counted from zero.")  # noqa: N815
+    elapsedSeconds = serializers.IntegerField(help_text="How long the questions have taken so far.")  # noqa: N815
+    answeredCount = serializers.IntegerField(help_text="How many questions have an answer saved against them.")  # noqa: N815
+    revision = serializers.IntegerField(
+        help_text="Send this back with the next save; a mismatch means another device saved first and answers 409."
+    )
+    attemptId = serializers.IntegerField(  # noqa: N815
+        allow_null=True, help_text="The marked attempt this became, or null while it is still open."
+    )
+
+
+class ExamSessionListResponseSerializer(serializers.Serializer):
+    sessions = ExamSessionSerializer(many=True, help_text="Unfinished sittings, newest first.")
+
+
+class ExamSessionResponseSerializer(serializers.Serializer):
+    session = ExamSessionSerializer()
+
+
+class ExamSessionConflictResponseSerializer(serializers.Serializer):
+    detail = serializers.CharField()
+    session = ExamSessionSerializer(help_text="The sitting as the server holds it, to resume from.")
+
+
+class ExamSessionProgressSerializer(serializers.Serializer):
+    answers = serializers.DictField(
+        required=False,
+        child=serializers.ListField(child=serializers.CharField()),
+        help_text='The option ids chosen so far, keyed by the question\'s `id`, e.g. {"12": ["a"]}.',
+    )
+    hazardClicks = serializers.DictField(required=False, child=click_times())  # noqa: N815
+    currentIndex = serializers.IntegerField(required=False, min_value=0, max_value=1000)  # noqa: N815
+    elapsedSeconds = serializers.IntegerField(required=False, min_value=0)  # noqa: N815
+    revision = serializers.IntegerField(
+        required=False,
+        min_value=0,
+        help_text="The revision the device last read. Omit it to save regardless of what the server holds.",
+    )
+
+    def validate_answers(self, value: dict) -> dict:
+        if len(value) > MAX_SESSION_ANSWERS:
+            raise serializers.ValidationError(f"Send at most {MAX_SESSION_ANSWERS} answers.")
+        return value
+
+    def validate_hazardClicks(self, value: dict) -> dict:  # noqa: N802
+        if len(value) > MAX_SESSION_CLIPS:
+            raise serializers.ValidationError(f"Send clicks for at most {MAX_SESSION_CLIPS} clips.")
+        return value
+
+
 class ExamDetailResponseSerializer(serializers.Serializer):
     """An exam to sit. The questions carry no answers; submit the sitting to have it marked."""
 
@@ -828,6 +894,13 @@ class ExamDetailResponseSerializer(serializers.Serializer):
     clips = HazardClipSerializer(
         many=True,
         help_text="The hazard clips to sit after the questions, in order. Empty for a question-only paper.",
+    )
+    session = ExamSessionSerializer(
+        allow_null=True,
+        help_text=(
+            "The sitting opened or resumed by this call, carrying any answers already saved. "
+            "Null for a guest, who has no account to save against."
+        ),
     )
 
 
@@ -1034,10 +1107,22 @@ class ExamAttemptResultResponseSerializer(ExamResultResponseSerializer):
 # --- Progress ------------------------------------------------------------------------------------
 
 
+class EarnedBadgeSerializer(serializers.Serializer):
+    key = serializers.SlugField(help_text="What the app matches the badge by, as staff set it, e.g. on_a_roll.")
+    label = serializers.CharField(help_text="The badge's name as the app shows it, e.g. “On a Roll”.")  # type: ignore[assignment]
+    earnedAt = serializers.DateTimeField(help_text="When they first earned it.")  # noqa: N815
+
+
 class ProgressSummaryResponseSerializer(serializers.Serializer):
     """The headline numbers for the Today screen, all worked out from the student's attempts."""
 
     streak = serializers.IntegerField(help_text="Days in a row studied. Today not being used yet does not break it.")
+    longestStreak = serializers.IntegerField(  # noqa: N815
+        help_text="The longest run of days ever studied. Kept on the account, and never goes down when a streak ends."
+    )
+    badges = EarnedBadgeSerializer(
+        many=True, help_text="Badges earned for good. A badge earned stays listed after the streak behind it breaks."
+    )
     studyDays = serializers.IntegerField(help_text="How many separate days they have studied.")  # noqa: N815
     lastStudiedOn = serializers.DateField(allow_null=True)  # noqa: N815
     questionsAnswered = serializers.IntegerField(help_text="Distinct questions attempted.")  # noqa: N815
