@@ -508,6 +508,15 @@ class EbookSectionSummarySerializer(serializers.Serializer):
     summary = serializers.CharField(allow_blank=True)
     number = serializers.IntegerField(help_text="Its position in the book, counted from 1.")
     read = serializers.BooleanField(help_text="Whether this student has marked it read.")
+    topic = LinkSerializer(
+        allow_null=True,
+        help_text=(
+            "The course chapter this chapter of the book covers, which is where its quick check "
+            "gets its questions: ask for them at /api/learn/practice/?mode=quick-check&section="
+            "<this section's slug>. Null when staff have linked no chapter, and then there is no "
+            "quick check to offer."
+        ),
+    )
 
 
 class EbookSummarySerializer(serializers.Serializer):
@@ -633,6 +642,13 @@ class SignListResponseSerializer(serializers.Serializer):
     signs = SignSerializer(many=True)
 
 
+REMAINING_FREE_QUESTIONS = (
+    "How many of today's free practice questions are left, for somebody answering on the free "
+    "allowance because their access has ended. Null for anybody whose plan or trial covers "
+    "practice, which is not a limit of five but no limit of this kind at all."
+)
+
+
 class PracticeSetResponseSerializer(serializers.Serializer):
     questions = StudentQuestionSerializer(many=True)
     signs = SignMapField()
@@ -640,6 +656,7 @@ class PracticeSetResponseSerializer(serializers.Serializer):
         child=serializers.SlugField(),
         help_text="Keys of the questions this student has saved. Always empty until that is recorded.",
     )
+    remainingFreeQuestions = serializers.IntegerField(allow_null=True, help_text=REMAINING_FREE_QUESTIONS)  # noqa: N815
 
 
 class AnswerRequestSerializer(serializers.Serializer):
@@ -661,6 +678,7 @@ class AnswerResponseSerializer(serializers.Serializer):
     )
     explanation = serializers.CharField(allow_blank=True)
     lesson = LinkSerializer(allow_null=True, help_text="Where to read more about this, when there is somewhere.")
+    remainingFreeQuestions = serializers.IntegerField(allow_null=True, help_text=REMAINING_FREE_QUESTIONS)  # noqa: N815
 
 
 class OfflineQuestionSerializer(StudentQuestionSerializer):

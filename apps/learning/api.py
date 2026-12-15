@@ -40,7 +40,7 @@ from apps.catalog.models import Feature
 from apps.core.authentication import OptionalJWTAuthentication
 from apps.core.uploads import delivery_headers
 from apps.entitlements import services as entitlements
-from apps.learning import offline, services, trial_content, trial_progress
+from apps.learning import free_practice, offline, services, trial_content, trial_progress
 from apps.learning.models import (
     EDITION_FEATURES,
     Chapter,
@@ -95,7 +95,8 @@ PLAN_NEEDED = "An active plan is needed for this"
 NO_SITTINGS_LEFT = "No mock tests left. Buy more to sit another."
 # The modes the practice endpoint accepts. The ones that depend on past attempts are accepted
 # but practise everything, because progress is not recorded yet.
-MODES = ["random", "topic", "mistakes", "weak", "saved", "review"]
+MODES = ["random", "topic", "mistakes", "weak", "saved", "review", "quick-check"]
+_MODES_THAT_CHOOSE_THEIR_OWN = frozenset({"topic", "quick-check", "mistakes", "saved", "weak", "review"})
 BATCH_NOT_A_LIST = "Send a JSON array of answers, or an object with an `answers` array."
 BATCH_TOO_LARGE = f"Send at most {offline.MAX_BATCH_ITEMS} answers per request."
 
@@ -340,7 +341,7 @@ class EbookView(APIView):
             return {}
 
         grouped: dict[int, list] = {}
-        for section in services.live(EbookSection.objects.filter(ebook__in=books)).order_by(
+        for section in services.live(EbookSection.objects.filter(ebook__in=books).select_related("chapter")).order_by(
             "ebook_id", "order", "title"
         ):
             grouped.setdefault(section.ebook_id, []).append(section)
@@ -571,30 +572,46 @@ class PracticeSetView(APIView):
             OpenApiParameter(
                 "topic", str, OpenApiParameter.QUERY, description="A chapter slug. Required when mode=topic."
             ),
+            OpenApiParameter(
+                "section",
+                str,
+                OpenApiParameter.QUERY,
+                description="An e-book chapter's slug. Required when mode=quick-check.",
+            ),
             OpenApiParameter("count", int, OpenApiParameter.QUERY, default=10, description="Clamped to 1-50."),
         ],
-        responses={200: PracticeSetResponseSerializer},
+        responses={200: PracticeSetResponseSerializer, 402: DetailSerializer, 404: DetailSerializer},
     )
     def get(self, request: Request) -> Response:
         student = cast(User, request.user)
-        if not entitlements.has_feature(student, Feature.PRACTICE):
+        on_the_allowance = free_practice.applies_to(student)
+        if not entitlements.has_feature(student, Feature.PRACTICE) and not on_the_allowance:
             return plan_needed()
 
         mode = request.query_params.get("mode", "random")
-        count = _count_from(request.query_params.get("count"))
+        count = free_practice.how_many_to_serve(student, _count_from(request.query_params.get("count")))
 
         questions = services.practisable(
             Question.objects.select_related("chapter", "media_sign", "media_image").prefetch_related(
                 "options__sign", "options__image"
             )
         )
-        questions = entitlements.visible_questions(student, questions, feature=Feature.PRACTICE)
+        if on_the_allowance:
+            questions = free_practice.questions(questions)
+        else:
+            questions = entitlements.visible_questions(student, questions, feature=Feature.PRACTICE)
 
         if mode == "topic":
             topic = request.query_params.get("topic")
             if not Chapter.objects.filter(slug=topic).exists():
                 return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
             questions = questions.filter(chapter__slug=topic)
+
+        if mode == "quick-check":
+            chapter = services.quick_check_chapter(request.query_params.get("section"))
+            if chapter is None:
+                return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+            questions = questions.filter(chapter=chapter)
 
         if mode == "mistakes":
             questions = questions.filter(pk__in=services.question_ids_answered_wrong(student))
@@ -607,13 +624,17 @@ class PracticeSetView(APIView):
             # join returns one row per attempt, and the random ordering defeats .distinct().
             questions = questions.filter(pk__in=services.question_ids_attempted(student))
 
-        chosen = list(questions.order_by("?")[:count])
+        if on_the_allowance and mode not in _MODES_THAT_CHOOSE_THEIR_OWN:
+            chosen = free_practice.next_in_the_walk(student, questions, count)
+        else:
+            chosen = list(questions.order_by("?")[:count])
 
         return Response(
             {
                 "questions": [services.student_view_of_question(question) for question in chosen],
                 "signs": sign_map(_sign_codes_in(chosen)),
                 "saved": services.saved_question_keys(student),
+                "remainingFreeQuestions": free_practice.remaining(student),
             }
         )
 
@@ -770,29 +791,44 @@ class AnswerView(APIView):
         operation_id="checkAnswer",
         summary="Check an answer",
         request=AnswerRequestSerializer,
-        responses={200: AnswerResponseSerializer},
+        responses={200: AnswerResponseSerializer, 402: DetailSerializer, 404: DetailSerializer},
     )
     def post(self, request: Request) -> Response:
         student = learner_in(request)
         feature = _answering_feature(student)
-        if feature is None:
+        on_the_allowance = feature is None and free_practice.applies_to(student)
+        if feature is None and not on_the_allowance:
             return plan_needed()
 
         submitted = AnswerRequestSerializer(data=request.data)
         submitted.is_valid(raise_exception=True)
 
         question = (
-            services.practisable(Question.objects.prefetch_related("options__sign", "options__image"))
+            services.practisable(
+                Question.objects.select_related("chapter").prefetch_related("options__sign", "options__image")
+            )
             .filter(pk=submitted.validated_data["questionId"])
             .first()
         )
-        if question is None or not entitlements.can_view(student, question, feature=feature):
+        if question is None or not self._may_answer(student, question, feature, on_the_allowance):
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
         # Marked on the server: the answer was never in the page for the student to read.
         marked = services.mark_answer(question, submitted.validated_data["selected"])
-        trial_progress.record_answer(student, question, marked["correct"])
-        return Response(marked)
+        with transaction.atomic():
+            if on_the_allowance and not free_practice.claim(student):
+                return Response(
+                    {"detail": free_practice.ALLOWANCE_SPENT, "remainingFreeQuestions": 0},
+                    status=status.HTTP_402_PAYMENT_REQUIRED,
+                )
+            trial_progress.record_answer(student, question, marked["correct"])
+
+        return Response({**marked, "remainingFreeQuestions": free_practice.remaining(student)})
+
+    def _may_answer(self, student, question: Question, feature: str | None, on_the_allowance: bool) -> bool:
+        if on_the_allowance:
+            return free_practice.allows(question)
+        return entitlements.can_view(student, question, feature=feature)
 
 
 def _answering_feature(student) -> str | None:

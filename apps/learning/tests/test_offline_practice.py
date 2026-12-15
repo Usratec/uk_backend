@@ -443,7 +443,8 @@ class TestTheOnlineEndpointIsUnchanged:
 
         assert body["correct"] is True
         assert body["correctIds"] == ["a"]
-        assert set(body) == {"correct", "correctIds", "explanation", "lesson"}
+        assert set(body) == {"correct", "correctIds", "explanation", "lesson", "remainingFreeQuestions"}
+        assert body["remainingFreeQuestions"] is None
 
         attempts = QuestionAttempt.objects.filter(student=learner, client_id="")
         assert attempts.count() == 3

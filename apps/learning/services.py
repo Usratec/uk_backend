@@ -1897,17 +1897,32 @@ def live_ebooks(at=None):
 
 def ebook_sections(ebook: Ebook, at=None):
     """The book's live sections, in the order staff put them in."""
-    return live(ebook.sections.select_related("media").prefetch_related("media__subtitles"), at=at).order_by(
-        "order", "title"
-    )
+    return live(
+        ebook.sections.select_related("media", "chapter").prefetch_related("media__subtitles"), at=at
+    ).order_by("order", "title")
 
 
 def ebook_section(slug: str, at=None):
     return (
-        live(EbookSection.objects.select_related("ebook", "media").prefetch_related("media__subtitles"), at=at)
+        live(
+            EbookSection.objects.select_related("ebook", "media", "chapter").prefetch_related("media__subtitles"),
+            at=at,
+        )
         .filter(slug=slug, ebook__in=live_ebooks(at))
         .first()
     )
+
+
+def quick_check_chapter(section_slug: str | None, at=None) -> Chapter | None:
+    if not section_slug:
+        return None
+
+    section = (
+        live(EbookSection.objects.select_related("chapter"), at=at)
+        .filter(slug=section_slug, ebook__in=live_ebooks(at))
+        .first()
+    )
+    return section.chapter if section is not None else None
 
 
 def blocks_of_section(section: EbookSection) -> list[dict]:
@@ -1979,7 +1994,15 @@ def section_in_the_contents(section: EbookSection, number: int, read: set[int]) 
         "summary": section.summary,
         "number": number,
         "read": section.pk in read,
+        "topic": _topic_of_section(section),
     }
+
+
+def _topic_of_section(section: EbookSection) -> dict | None:
+    chapter = section.chapter
+    if chapter is None:
+        return None
+    return {"slug": chapter.slug, "title": chapter.title}
 
 
 def contents_of(sections, read: set[int]) -> list[dict]:
