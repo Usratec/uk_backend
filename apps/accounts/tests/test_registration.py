@@ -49,7 +49,7 @@ class TestSuccessfulRegistration:
         assert mail.outbox[0].subject == "Please confirm your email address"
         assert mail.outbox[0].to == ["new@example.com"]
         token = SecurityToken.objects.get(purpose=TokenPurpose.EMAIL_VERIFICATION)
-        assert token.user.email == "new@example.com"
+        assert token.recipient == "new@example.com"
 
     def test_email_has_both_text_and_html_parts(self, api):
         api.post(URL, VALID_PAYLOAD, format="json")

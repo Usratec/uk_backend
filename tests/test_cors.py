@@ -102,14 +102,18 @@ class TestRetryAfter:
 @pytest.mark.django_db
 class TestGuestTrial:
     def test_the_app_can_carry_a_guest_session_through_a_real_request(self, client):
-        started = client.post(reverse("learn-trial-start"), HTTP_ORIGIN=IOS_ORIGIN)
+        started = client.post(
+            reverse("learn-trial-email"),
+            data={"email": "learner@example.com"},
+            HTTP_ORIGIN=IOS_ORIGIN,
+        )
         token = started.json()["guestToken"]
 
         response = client.get(TRIAL_URL, HTTP_ORIGIN=IOS_ORIGIN, HTTP_X_GUEST_TOKEN=token)
 
         assert response.status_code == 200
         assert response.headers["Access-Control-Allow-Origin"] == IOS_ORIGIN
-        assert response.json()["status"] == started.json()["status"]
+        assert response.json()["emailVerificationRequired"] is True
 
 
 class TestOtherOrigins:

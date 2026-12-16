@@ -21,10 +21,25 @@ class NotEligibleError(Exception):
 ALREADY_TAKEN = "already_taken"
 ALREADY_SUBSCRIBED = "already_subscribed"
 NO_SUBJECT = "no_subject"
+NEEDS_VERIFIED_EMAIL = "needs_verified_email"
 
 
 def _is_user(subject) -> bool:
     return isinstance(subject, User)
+
+
+def eligibility_email_of(subject) -> str:
+    if _is_user(subject):
+        return (subject.email or "").lower()
+    if isinstance(subject, GuestSession):
+        return subject.email.lower() if subject.has_verified_email else ""
+    return ""
+
+
+def _spent_by_somebody_else(subject, email: str) -> bool:
+    if not email:
+        return False
+    return Trial.objects.filter(email__iexact=email).exclude(pk__in=trials_of(subject).values("pk")).exists()
 
 
 def trials_of(subject) -> QuerySet[Trial]:
@@ -66,6 +81,14 @@ def refusal_for(subject) -> str | None:
     if _is_user(subject) and services.has_access(subject):
         return ALREADY_SUBSCRIBED
 
+    email = eligibility_email_of(subject)
+
+    if not email and not _is_user(subject):
+        return NEEDS_VERIFIED_EMAIL
+
+    if _spent_by_somebody_else(subject, email):
+        return ALREADY_TAKEN
+
     return None
 
 
@@ -84,13 +107,17 @@ def start(subject, at=None) -> Trial:
 
     at = at or timezone.now()
     owner = {"user": subject} if _is_user(subject) else {"guest": subject}
+    email = eligibility_email_of(subject)
 
     try:
         with transaction.atomic():
-            trial = Trial.objects.create(**owner, started_at=at, expires_at=at + TRIAL_DURATION)
+            trial = Trial.objects.create(**owner, email=email, started_at=at, expires_at=at + TRIAL_DURATION)
     except IntegrityError:
         logger.info("A concurrent request had already started this trial")
         existing = trial_of(subject)
+        if existing is None and email:
+            if Trial.objects.filter(email__iexact=email).exists():
+                raise NotEligibleError(ALREADY_TAKEN) from None
         if existing is None:
             raise
         return existing

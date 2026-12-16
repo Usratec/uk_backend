@@ -9,3 +9,9 @@ class EbookSampleRequestThrottle(AnonRateThrottle):
 
 class TrialStartThrottle(AnonRateThrottle):
     scope = "trial_start"
+
+
+class TrialEmailThrottle(AnonRateThrottle):
+    """Asking for a trial verification link, per IP address. Each request emails any address given."""
+
+    scope = "trial_email"
