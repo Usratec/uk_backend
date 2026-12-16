@@ -195,16 +195,33 @@ class GuestSession(TimestampedModel):
         default="",
         help_text="Recorded for abuse investigations only. It never decides trial eligibility.",
     )
+    email = models.EmailField(
+        blank=True,
+        default="",
+        help_text="The address this guest gave to start a trial, lowercased. Empty until they give one.",
+    )
+    email_verified_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text=(
+            "When the guest proved they can read this mailbox, by following the emailed link. "
+            "Until it is set the address counts for nothing, so a trial cannot be started with it."
+        ),
+    )
 
     class Meta:
         ordering = ["-created_at"]
-        indexes = [models.Index(fields=["claimed_by"])]
+        indexes = [models.Index(fields=["claimed_by"]), models.Index(fields=["email"])]
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(claimed_by__isnull=True, claimed_at__isnull=True)
                 | models.Q(claimed_by__isnull=False, claimed_at__isnull=False),
                 name="guest_session_claim_is_dated",
-            )
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(email="") | models.Q(email_verified_at__isnull=True),
+                name="guest_session_verified_email_is_not_blank",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -215,11 +232,16 @@ class GuestSession(TimestampedModel):
     def is_claimed(self) -> bool:
         return self.claimed_by_id is not None
 
+    @property
+    def has_verified_email(self) -> bool:
+        return bool(self.email) and self.email_verified_at is not None
+
 
 class TokenPurpose(models.TextChoices):
     EMAIL_VERIFICATION = "email_verification", "Email verification"
     PASSWORD_RESET = "password_reset", "Password reset"
     EMAIL_CHANGE = "email_change", "Email change"
+    GUEST_EMAIL_VERIFICATION = "guest_email_verification", "Guest email verification"
 
 
 class SecurityTokenManager(models.Manager["SecurityToken"]):
@@ -234,6 +256,19 @@ class SecurityTokenManager(models.Manager["SecurityToken"]):
         self.create(
             purpose=purpose,
             user=user,
+            token_hash=hash_token(raw_token),
+            expires_at=timezone.now() + valid_for,
+            payload=payload or {},
+        )
+        return raw_token
+
+    def issue_for_guest(
+        self, purpose: str, guest: "GuestSession", valid_for: timedelta, payload: dict | None = None
+    ) -> str:
+        raw_token = secrets.token_urlsafe(48)
+        self.create(
+            purpose=purpose,
+            guest=guest,
             token_hash=hash_token(raw_token),
             expires_at=timezone.now() + valid_for,
             payload=payload or {},
@@ -268,7 +303,22 @@ class SecurityToken(TimestampedModel):
     """
 
     purpose = models.CharField(max_length=32, choices=TokenPurpose.choices)
-    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="security_tokens")
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="security_tokens",
+        help_text="The account this link belongs to. Empty only on a guest session's link.",
+    )
+    guest = models.ForeignKey(
+        "accounts.GuestSession",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="security_tokens",
+        help_text="The guest session this link belongs to, for someone verifying an address before signing up.",
+    )
     token_hash = models.CharField(max_length=64, unique=True)
     payload = models.JSONField(default=dict, blank=True)
     expires_at = models.DateTimeField()
@@ -281,6 +331,18 @@ class SecurityToken(TimestampedModel):
 
     class Meta:
         indexes = [models.Index(fields=["purpose", "token_hash"])]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(user__isnull=False, guest__isnull=True)
+                | models.Q(user__isnull=True, guest__isnull=False),
+                name="security_token_has_exactly_one_owner",
+            ),
+        ]
 
     def __str__(self) -> str:
-        return f"{self.get_purpose_display()} for {self.user.email}"
+        return f"{self.get_purpose_display()} for {self.recipient or 'nobody'}"
+
+    @property
+    def recipient(self) -> str:
+        owner = self.user or self.guest
+        return owner.email if owner is not None else ""

@@ -1,0 +1,12 @@
+Hi {{ first_name|default:"there" }},
+
+Confirm your email address by opening this link, and your 48-hour free trial will be
+ready to start:
+
+{{ verification_url }}
+
+The link works once and expires in 24 hours.
+
+If you did not ask for a free trial, you can ignore this email.
+
+The 1Theory team
