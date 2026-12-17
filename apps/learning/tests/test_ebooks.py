@@ -7,7 +7,7 @@ from apps.accounts.models import User
 from apps.core.models import PublishStatus
 from apps.learning import services
 from apps.learning.models import Ebook, EbookSection, EbookSectionProgress, MediaAsset, MediaKind
-from apps.learning.tests.conftest import mp4_bytes, sign_in, uploaded_image
+from apps.learning.tests.conftest import NO_TRANSLATIONS, mp4_bytes, sign_in, uploaded_image
 from apps.staff.authz import PermissionDeniedError
 
 pytestmark = pytest.mark.django_db
@@ -354,6 +354,7 @@ def book_form(**overrides) -> dict:
         "sections-MIN_NUM_FORMS": 0,
         "sections-MAX_NUM_FORMS": 1000,
         **overrides,
+        **NO_TRANSLATIONS,
     }
 
 
@@ -367,6 +368,7 @@ def section_form(**overrides) -> dict:
         "order": 2,
         "publish_from": "",
         **overrides,
+        **NO_TRANSLATIONS,
     }
 
 

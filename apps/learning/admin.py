@@ -35,18 +35,23 @@ from apps.learning.models import (
     MEDIA_KIND_TYPES,
     UNFINISHED_UPLOAD_STATUSES,
     Chapter,
+    ChapterTranslation,
     ContentType,
     Ebook,
     EbookSampleRequest,
     EbookSection,
     EbookSectionProgress,
+    EbookSectionTranslation,
+    EbookTranslation,
     ExamHazardClip,
     ExamKind,
     ExamQuestion,
     HazardAttempt,
     HazardClip,
+    HazardClipTranslation,
     HazardWindow,
     LearningContent,
+    LearningContentTranslation,
     LessonProgress,
     MediaAsset,
     MediaKind,
@@ -55,9 +60,13 @@ from apps.learning.models import (
     Question,
     QuestionAttempt,
     QuestionOption,
+    QuestionOptionTranslation,
+    QuestionTranslation,
     SavedQuestion,
     Sign,
+    SignTranslation,
     Subchapter,
+    SubchapterTranslation,
     Subtitle,
     VideoProcessingStatus,
     VideoProgress,
@@ -406,6 +415,51 @@ class LearningContentInline(ChildInline):
 # --- The screens ---------------------------------------------------------------------------------
 
 
+class TranslationInline(admin.TabularInline):
+    extra = 0
+    ordering = ["language"]
+
+
+class ChapterTranslationInline(TranslationInline):
+    model = ChapterTranslation
+    fields = ["language", "title", "description"]
+
+
+class SubchapterTranslationInline(TranslationInline):
+    model = SubchapterTranslation
+    fields = ["language", "title", "summary"]
+
+
+class LearningContentTranslationInline(TranslationInline):
+    model = LearningContentTranslation
+    fields = ["language", "title", "body_html"]
+
+
+class QuestionTranslationInline(TranslationInline):
+    model = QuestionTranslation
+    fields = ["language", "prompt", "explanation"]
+
+
+class SignTranslationInline(TranslationInline):
+    model = SignTranslation
+    fields = ["language", "name", "meaning"]
+
+
+class EbookTranslationInline(TranslationInline):
+    model = EbookTranslation
+    fields = ["language", "title", "description"]
+
+
+class EbookSectionTranslationInline(TranslationInline):
+    model = EbookSectionTranslation
+    fields = ["language", "title", "summary", "body_html"]
+
+
+class HazardClipTranslationInline(TranslationInline):
+    model = HazardClipTranslation
+    fields = ["language", "title", "description", "explanation"]
+
+
 @admin.register(Chapter)
 class ChapterAdmin(PublishableAdmin):
     list_display = ["title", "order", "subchapter_count", "state"]
@@ -413,7 +467,7 @@ class ChapterAdmin(PublishableAdmin):
     list_filter = ["status"]
     search_fields = ["title", "slug"]
     prepopulated_fields = {"slug": ("title",)}
-    inlines = [SubchapterInline]
+    inlines = [ChapterTranslationInline, SubchapterInline]
     fieldsets = (
         (None, {"fields": ("title", "slug", "description", "icon", "order")}),
         (
@@ -441,7 +495,7 @@ class SubchapterAdmin(PreviewMixin, PublishableAdmin):
     prepopulated_fields = {"slug": ("title",)}
     list_select_related = ["chapter"]
     autocomplete_fields = ["chapter"]
-    inlines = [LearningContentInline]
+    inlines = [SubchapterTranslationInline, LearningContentInline]
     fieldsets = (
         (None, {"fields": ("chapter", "title", "slug", "summary", "minutes", "order")}),
         (
@@ -518,6 +572,7 @@ class LearningContentAdmin(QuestionPickerMixin, PreviewMixin, PublishableAdmin):
     list_select_related = ["subchapter", "subchapter__chapter"]
     autocomplete_fields = ["subchapter", "question", "media", "hazard_clip"]
     filter_horizontal = ["only_for_packages"]
+    inlines = [LearningContentTranslationInline]
     fieldsets = (
         (None, {"fields": ("subchapter", "content_type", "title", "slug", "order")}),
         (
@@ -568,6 +623,7 @@ class SignAdmin(PermissionRequiredAdminMixin, admin.ModelAdmin):
     list_filter = ["category"]
     search_fields = ["code", "name", "meaning"]
     prepopulated_fields = {"code": ("name",)}
+    inlines = [SignTranslationInline]
 
 
 class ImageUploadForm(forms.ModelForm):
@@ -668,7 +724,7 @@ class QuestionAdmin(PreviewMixin, DeletableAdmin):
     list_select_related = ["chapter"]
     autocomplete_fields = ["chapter", "media_sign", "media_image", "learn_more"]
     form = QuestionForm
-    inlines = [QuestionOptionInline]
+    inlines = [QuestionOptionInline, QuestionTranslationInline]
     fieldsets = (
         (
             None,
@@ -1443,7 +1499,7 @@ class HazardClipAdmin(PreviewMixin, PublishableAdmin):
     search_fields = ["title", "slug", "description"]
     prepopulated_fields = {"slug": ("title",)}
     autocomplete_fields = ["media"]
-    inlines = [HazardWindowInline]
+    inlines = [HazardClipTranslationInline, HazardWindowInline]
     fieldsets = (
         (
             None,
@@ -1558,7 +1614,7 @@ class EbookAdmin(PreviewMixin, PublishableAdmin):
     autocomplete_fields = ["file"]
     list_select_related = ["file"]
     date_hierarchy = "created_at"
-    inlines = [EbookSectionInline]
+    inlines = [EbookTranslationInline, EbookSectionInline]
     fieldsets = (
         (
             None,
@@ -1658,6 +1714,7 @@ class EbookSectionAdmin(PreviewMixin, PublishableAdmin):
     list_select_related = ["ebook", "media"]
     autocomplete_fields = ["ebook", "media"]
     ordering = ["ebook", "order"]
+    inlines = [EbookSectionTranslationInline]
     fieldsets = (
         (None, {"fields": ("ebook", "title", "slug", "summary", "order")}),
         (
@@ -1729,3 +1786,20 @@ class EbookSectionProgressAdmin(ReadOnlyAdmin):
     @admin.display(description="Book", ordering="section__ebook__title")
     def book(self, progress: EbookSectionProgress) -> str:
         return progress.section.ebook.title
+
+
+@admin.register(QuestionOption)
+class QuestionOptionAdmin(ReadOnlyAdmin):
+    list_display = ["option_id", "text", "question"]
+    list_select_related = ["question"]
+    search_fields = ["text", "question__key", "question__prompt"]
+    list_filter = ["question__chapter"]
+
+
+@admin.register(QuestionOptionTranslation)
+class QuestionOptionTranslationAdmin(PermissionRequiredAdminMixin, admin.ModelAdmin):
+    list_display = ["option", "language", "text"]
+    list_select_related = ["option", "option__question"]
+    list_filter = ["language", "option__question__chapter"]
+    search_fields = ["text", "option__text", "option__question__key"]
+    autocomplete_fields = ["option"]

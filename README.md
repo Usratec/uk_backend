@@ -290,6 +290,31 @@ field → messages and extra response fields like `action: "link_google"`
 and `google_account: true` remain exactly as before.
 
 
+### Learning material in other languages
+
+The theory test itself is sat in English or Welsh, but learners study in more than that. Material
+is served in the language the client asks for with `Accept-Language`, on the learning endpoints:
+topics and lessons, questions and their answers, road signs, hazard clips, and the e-books —
+including.
+
+`cy` (Cymraeg), `pl` (Polski) and `ro` (Română) are translated; anything else, including every
+form of English, is served the material's own words. A regional variant counts as its language, so
+`cy-GB` is Welsh and `pl-PL` is Polish. A missing header, an unsupported language and a language nobody has
+translated into yet all behave exactly as the API did before any of this existed. Responses from
+these endpoints carry `Vary: Accept-Language`, so a shared cache cannot hand one language's copy
+to a reader who asked for another.
+
+English is not stored as a translation: it is the material, in the columns it has always been in.
+A translation is a row beside the thing it translates — `ChapterTranslation`, `QuestionTranslation`
+and so on — written by staff in an inline on that thing's own admin page. Answers are the one
+exception: Django has no nested inlines, so **Answer translations** is a screen of its own.
+
+A field left empty in a translation row falls back to the English one, field by field, so a book
+can be translated a chapter at a time and a reader sees translated where it is translated and
+English everywhere else, never a gap. Nothing is copied into these tables by a migration and
+nothing overwrites them.
+
+
 ### Contact form
 
 `POST /api/content/contact/` takes the contact page's form and delivers it to the support inbox.

@@ -27,6 +27,15 @@ CONTENT_MODELS = (
     "examhazardclip",
     "ebook",
     "ebooksection",
+    "chaptertranslation",
+    "subchaptertranslation",
+    "learningcontenttranslation",
+    "questiontranslation",
+    "questionoptiontranslation",
+    "signtranslation",
+    "ebooktranslation",
+    "ebooksectiontranslation",
+    "hazardcliptranslation",
 )
 
 # What students have done. Looked at, never edited, so only the view permission is granted —
@@ -51,6 +60,15 @@ INLINE_MODELS = (
     "questionoption",
     "examquestion",
     "examhazardclip",
+    "chaptertranslation",
+    "subchaptertranslation",
+    "learningcontenttranslation",
+    "questiontranslation",
+    "questionoptiontranslation",
+    "signtranslation",
+    "ebooktranslation",
+    "ebooksectiontranslation",
+    "hazardcliptranslation",
 )
 REMOVING = tuple(f"learning.delete_{model}" for model in INLINE_MODELS)
 

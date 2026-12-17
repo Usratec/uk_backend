@@ -10,7 +10,7 @@ from django.urls import reverse
 from apps.core.models import PublishStatus
 from apps.learning import media_processing, services, trial_content
 from apps.learning.models import HazardClip, HazardClipUsage, PracticeExam
-from apps.learning.tests.conftest import sign_in
+from apps.learning.tests.conftest import NO_TRANSLATIONS, sign_in
 
 pytestmark = pytest.mark.django_db
 
@@ -59,6 +59,7 @@ def clip_form(clip: HazardClip, **overrides) -> dict:
         "windows-INITIAL_FORMS": str(len(windows)),
         "windows-MIN_NUM_FORMS": "0",
         "windows-MAX_NUM_FORMS": "1000",
+        **NO_TRANSLATIONS,
     }
     for index, window in enumerate(windows):
         data |= {
@@ -92,6 +93,7 @@ def new_clip_form(media_id: int, usage: str, slug: str = "new-lane") -> dict:
         "windows-0-starts_at": "10.00",
         "windows-0-ends_at": "15.00",
         "windows-0-order": "1",
+        **NO_TRANSLATIONS,
     }
 
 

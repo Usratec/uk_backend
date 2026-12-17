@@ -9,13 +9,15 @@ from django.utils import timezone
 
 from apps.catalog.models import Feature
 from apps.entitlements import services as entitlements
-from apps.learning import services
+from apps.learning import services, translations
 from apps.learning.models import (
     Chapter,
     MediaAsset,
     Question,
     QuestionAttempt,
     QuestionOption,
+    QuestionOptionTranslation,
+    QuestionTranslation,
     Sign,
     Subchapter,
 )
@@ -119,12 +121,32 @@ def pack_stamp(student, questions) -> dict:
         ),
     ]
 
+    language = translations.active()
+    if language:
+        parts += _translation_parts(ids, language)
+
     newest = max((changed for _, changed in parts if changed is not None), default=None)
     counted = "|".join(count for count, _ in parts)
     packages = ",".join(str(package) for package in entitlements.packages_of(student, Feature.PRACTICE))
-    digest = hashlib.sha256(f"{counted}|package:{packages}".encode()).hexdigest()
+    stamped = f"{counted}|package:{packages}" + (f"|language:{language}" if language else "")
+    digest = hashlib.sha256(stamped.encode()).hexdigest()
 
     return {"version": digest[:16], "updatedAt": newest}
+
+
+def _translation_parts(ids, language: str) -> list[tuple[str, datetime | None]]:
+    return [
+        _counted(
+            QuestionTranslation.objects.filter(question__in=ids, language=language).aggregate(
+                n=Count("pk"), changed=Max("updated_at")
+            )
+        ),
+        _counted(
+            QuestionOptionTranslation.objects.filter(option__question__in=ids, language=language).aggregate(
+                n=Count("pk"), changed=Max("updated_at")
+            )
+        ),
+    ]
 
 
 def _counted(aggregate: dict) -> tuple[str, datetime | None]:
