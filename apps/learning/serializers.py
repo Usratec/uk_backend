@@ -107,6 +107,25 @@ class QuestionOptionSerializer(serializers.Serializer):
     )
 
 
+class VideoPlaybackSerializer(serializers.Serializer):
+    mediaId = serializers.UUIDField(help_text="Identifies the video, in place of its storage key.")  # noqa: N815
+    status = serializers.ChoiceField(
+        choices=VideoProcessingStatus.choices,
+        help_text="`ready` means it can be played. The others describe uploading and processing.",
+    )
+    playbackType = serializers.CharField(  # noqa: N815
+        allow_blank=True,
+        help_text="`hls` for adaptive streaming, `progressive` for a single file, blank when nothing is playable.",
+    )
+    playbackUrl = serializers.CharField(help_text="POST-free GET that issues playback authorization.")  # noqa: N815
+    durationSeconds = serializers.FloatField(  # noqa: N815
+        allow_null=True, help_text="How long the video is, once processing has measured it."
+    )
+    qualities = serializers.ListField(
+        child=serializers.CharField(), help_text="The renditions in the manifest, such as 360p and 720p."
+    )
+
+
 class StudentQuestionSerializer(serializers.Serializer):
     """A question as a student is given it, before answering."""
 
@@ -120,6 +139,13 @@ class StudentQuestionSerializer(serializers.Serializer):
     type = serializers.ChoiceField(choices=QuestionType.choices)
     prompt = serializers.CharField()
     media = QuestionMediaSerializer(allow_null=True)
+    video = VideoPlaybackSerializer(
+        allow_null=True,
+        help_text=(
+            "How to play the video shown with this question, or null when it has none. Played the "
+            "same way as a lesson video: `playbackType` is blank until processing has finished."
+        ),
+    )
     options = QuestionOptionSerializer(many=True)
     pick = serializers.IntegerField(help_text="How many answers the student should choose.")
 
@@ -237,25 +263,6 @@ class VideoProgressRequestSerializer(serializers.Serializer):
                     renamed[key] = renamed.pop(alias)
             data = renamed
         return super().to_internal_value(data)
-
-
-class VideoPlaybackSerializer(serializers.Serializer):
-    mediaId = serializers.UUIDField(help_text="Identifies the video, in place of its storage key.")  # noqa: N815
-    status = serializers.ChoiceField(
-        choices=VideoProcessingStatus.choices,
-        help_text="`ready` means it can be played. The others describe uploading and processing.",
-    )
-    playbackType = serializers.CharField(  # noqa: N815
-        allow_blank=True,
-        help_text="`hls` for adaptive streaming, `progressive` for a single file, blank when nothing is playable.",
-    )
-    playbackUrl = serializers.CharField(help_text="POST-free GET that issues playback authorization.")  # noqa: N815
-    durationSeconds = serializers.FloatField(  # noqa: N815
-        allow_null=True, help_text="How long the video is, once processing has measured it."
-    )
-    qualities = serializers.ListField(
-        child=serializers.CharField(), help_text="The renditions in the manifest, such as 360p and 720p."
-    )
 
 
 class MediaBlockSerializer(serializers.Serializer):
@@ -871,6 +878,10 @@ class ExamQuestionResultSerializer(serializers.Serializer):
     selected = serializers.ListField(child=serializers.CharField(), help_text="Empty when it was left unanswered.")
     correctIds = serializers.ListField(child=serializers.CharField())  # noqa: N815
     explanation = serializers.CharField(allow_blank=True)
+    video = VideoPlaybackSerializer(
+        allow_null=True,
+        help_text="The video shown with this question while it was reviewed, or null when it has none.",
+    )
 
 
 class ExamClipResultSerializer(serializers.Serializer):

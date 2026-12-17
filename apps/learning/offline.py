@@ -63,9 +63,9 @@ ERROR_CODES = tuple(MESSAGES)
 
 def practice_questions(student, at=None):
     questions = services.practisable(
-        Question.objects.select_related("chapter", "media_sign", "media_image", "learn_more").prefetch_related(
-            "options__sign", "options__image"
-        ),
+        Question.objects.select_related(
+            "chapter", "media_sign", "media_image", "media_video", "learn_more"
+        ).prefetch_related("options__sign", "options__image"),
         at=at,
     )
     return entitlements.visible_questions(student, questions, at=at, feature=Feature.PRACTICE).order_by("pk")
