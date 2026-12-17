@@ -728,6 +728,30 @@ class QuestionAttempt(TimestampedModel):
         return f"{self.student} · {self.question.key} · {'right' if self.was_correct else 'wrong'}"
 
 
+FREE_PRACTICE_QUESTIONS_A_DAY = 5
+
+
+class FreePracticeDay(TimestampedModel):
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="free_practice_days")
+    day = models.DateField(help_text="The local date the allowance belongs to.")
+    used = models.PositiveSmallIntegerField(default=0, help_text="Free questions answered that day.")
+
+    class Meta:
+        ordering = ["-day"]
+        verbose_name = "free practice day"
+        verbose_name_plural = "free practice days"
+        constraints = [
+            models.UniqueConstraint(fields=["student", "day"], name="one_free_practice_row_per_day"),
+            models.CheckConstraint(
+                condition=models.Q(used__lte=FREE_PRACTICE_QUESTIONS_A_DAY),
+                name="free_practice_stays_within_the_daily_allowance",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.student} · {self.day} · {self.used}/{FREE_PRACTICE_QUESTIONS_A_DAY}"
+
+
 class MockAttempt(TimestampedModel):
     student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="mock_attempts")
     exam = models.ForeignKey(PracticeExam, on_delete=models.CASCADE, related_name="attempts")
@@ -1117,6 +1141,18 @@ class Ebook(PublishableModel, TimestampedModel):
 
 class EbookSection(PublishableModel, TimestampedModel):
     ebook = models.ForeignKey(Ebook, on_delete=models.PROTECT, related_name="sections")
+    chapter = models.ForeignKey(
+        Chapter,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="ebook_sections",
+        help_text=(
+            "The course chapter this chapter of the book covers. The quick check at the end of it "
+            "asks that chapter's questions, so leaving it empty means the chapter has no quick "
+            "check — questions are never borrowed from another chapter to fill one."
+        ),
+    )
     slug = models.SlugField(unique=True, help_text="Used in links. Changing it breaks saved links.")
     title = models.CharField(max_length=160)
     summary = models.CharField(max_length=300, blank=True, help_text="A line shown in the contents.")

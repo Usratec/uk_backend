@@ -578,6 +578,31 @@ on. The body is a JSON array of at most 500 answers; `{"answers": [...]}` is acc
   cannot double-count. A second send reports `already_synced` and changes nothing. The same
   `clientId` with a different question, selection or timestamp is refused as `client_id_conflict`.
 
+### Free practice after access ends
+
+A signed-in account with no live access — lapsed, or never bought anything — may still answer
+**five practice questions a day**. `GET /api/learn/practice/` and `POST /api/learn/answer/` both
+carry `remainingFreeQuestions`, which counts down 5, 4, 3, 2, 1, 0 and is `null` for anybody whose
+plan or trial covers practice. A `null` means "no limit of this kind", not "none left".
+
+```json
+{ "correct": true, "correctIds": ["a"], "explanation": "…", "lesson": null, "remainingFreeQuestions": 4 }
+```
+
+- **What it opens.** Answering practice questions, and fetching a set to answer. Nothing else: the
+  lessons, exams, hazard clips, e-books, sign library and offline pack all still answer 402.
+- **What is free.** Questions in a chapter no package is gated behind. Material a package was sold
+  for does not become free the day a plan lapses; asking for one answers 404.
+- **Who it is not for.** Anybody with live access keeps exactly what they had, including a
+  mock-test package that never opened practice — that is still a 402, not five free questions.
+  Guests are not included either: a guest can ask for a fresh token, so a daily cap counted
+  against one would be no cap. Theirs is the free trial.
+- **Spending it.** Only a question that was actually marked costs one. A 400, a 404, or a failure
+  to record the attempt leaves the day where it was. The sixth answer of the day is refused with
+  402 and `remainingFreeQuestions: 0`.
+- **The day.** The local date in the project's timezone, the same day `streak` means. It starts
+  again of its own accord at midnight; there is no scheduled job to reset anything.
+
 ### Learner exam attempts
 
 `GET /api/learn/exam-attempts/` returns every exam the signed-in learner has sat — practice exams
@@ -604,6 +629,34 @@ and mock tests together — newest first, in one request instead of one request 
   ]
 }
 ```
+
+### E-book chapters and their quick check
+
+Each chapter of an e-book can name the course chapter it covers. `GET /api/learn/ebook/` and
+`GET /api/learn/ebook/<slug>/` carry it as `topic` on every section, alongside the fields that were
+always there:
+
+```json
+{ "slug": "signs-chapter", "title": "Road signs", "summary": "…", "number": 1, "read": false,
+  "topic": { "slug": "road-signs", "title": "Road signs" } }
+```
+
+`topic` is `null` when staff have linked no chapter, and then the chapter simply has no quick
+check — questions are never borrowed from another chapter to fill one.
+
+The questions behind it come from the practice endpoint, so there is one place that decides what a
+student may be asked:
+
+```
+GET /api/learn/practice/?mode=quick-check&section=<the e-book section's slug>
+```
+
+The server resolves the linked course chapter itself, so the client never names a chapter and
+cannot ask for another one's questions. An unknown section, a section of a book that is not live,
+and a section with no chapter linked all answer 404 rather than questions from somewhere else.
+Publishing state, package gates and the free daily allowance apply exactly as they do to any other
+practice set. The link is set per section under **Ebook sections → The quick check** in the back
+office; deleting a course chapter clears the link and leaves the book untouched.
 
 ### The public e-book landing page
 

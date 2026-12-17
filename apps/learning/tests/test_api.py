@@ -337,10 +337,13 @@ class TestPractice:
 
         assert "is_correct" not in str(response.data)
 
-    def test_somebody_without_a_plan_is_asked_to_buy_one(self, api, live_question, db):
+    def test_somebody_without_a_plan_gets_their_free_questions(self, api, live_question, db):
         browsing = User.objects.create_user(email="browsing@example.com", first_name="Bo")
 
-        assert sign_in(api, browsing).get(PRACTICE_URL).status_code == 402
+        response = sign_in(api, browsing).get(PRACTICE_URL)
+
+        assert response.status_code == 200
+        assert response.data["remainingFreeQuestions"] == 5
 
     def test_draft_questions_are_never_served(self, api, student, make_question, chapter):
         chapter.status = PublishStatus.PUBLISHED
@@ -458,14 +461,15 @@ class TestAnswering:
 
         assert response.status_code == 404
 
-    def test_somebody_without_a_plan_is_asked_to_buy_one(self, api, live_question, db):
+    def test_somebody_without_a_plan_answers_out_of_the_free_allowance(self, api, live_question, db):
         browsing = User.objects.create_user(email="browsing@example.com", first_name="Bo")
 
         response = sign_in(api, browsing).post(
             ANSWER_URL, {"questionId": live_question.pk, "selected": ["a"]}, format="json"
         )
 
-        assert response.status_code == 402
+        assert response.status_code == 200
+        assert response.data["remainingFreeQuestions"] == 4
 
     def test_nonsense_instead_of_a_list_of_answers_is_refused(self, api, student, live_question):
         response = sign_in(api, student()).post(

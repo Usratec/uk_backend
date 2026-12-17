@@ -1623,6 +1623,7 @@ class EbookSectionForm(forms.ModelForm):
             "title",
             "slug",
             "summary",
+            "chapter",
             "body_html",
             "media",
             "order",
@@ -1650,16 +1651,28 @@ class EbookSectionForm(forms.ModelForm):
 @admin.register(EbookSection)
 class EbookSectionAdmin(PreviewMixin, PublishableAdmin):
     form = EbookSectionForm
-    list_display = ["title", "ebook", "order", "has_media", "sign_count", "free_sample", "state"]
+    list_display = ["title", "ebook", "order", "chapter", "has_media", "sign_count", "free_sample", "state"]
     list_editable = ["order"]
-    list_filter = ["status", "ebook", "is_free_sample"]
+    list_filter = ["status", "ebook", "chapter", "is_free_sample"]
     search_fields = ["title", "slug", "summary", "ebook__title"]
     prepopulated_fields = {"slug": ("title",)}
-    list_select_related = ["ebook", "media"]
-    autocomplete_fields = ["ebook", "media"]
+    list_select_related = ["ebook", "media", "chapter"]
+    autocomplete_fields = ["ebook", "media", "chapter"]
     ordering = ["ebook", "order"]
     fieldsets = (
         (None, {"fields": ("ebook", "title", "slug", "summary", "order")}),
+        (
+            "The quick check",
+            {
+                "fields": ("chapter",),
+                "description": (
+                    "Which course chapter this chapter of the book covers. The quick check at the "
+                    "end of it asks that chapter's questions, so link the chapter whose questions "
+                    "belong here. Left empty, the chapter has no quick check: questions are never "
+                    "taken from another chapter to make one up."
+                ),
+            },
+        ),
         (
             "Content",
             {
