@@ -3,13 +3,15 @@
 Standard Django CRUD is not re-tested here; only behaviour this project added.
 """
 
+import re
+
 import pytest
 from django.urls import reverse
 
 from apps.core.models import AuditEvent, PublishStatus
 from apps.learning.models import LearningContent, Subchapter
 
-from .conftest import CONTENT
+from .conftest import CONTENT, NO_TRANSLATIONS
 
 pytestmark = pytest.mark.django_db
 
@@ -35,6 +37,7 @@ def content_form(content, **overrides) -> dict:
         "order": content.order,
         "body_html": content.body_html,
         **overrides,
+        **NO_TRANSLATIONS,
     }
 
 
@@ -67,7 +70,8 @@ class TestHierarchy:
     def test_the_inline_no_longer_offers_a_half_blank_row(self, editor_client, subchapter, content):
         page = editor_client.get(change_url(subchapter)).content.decode()
 
-        assert "empty-form" not in page
+        blank_rows = re.findall(r'class="form-row empty-form"\s+id="([\w-]+)-empty"', page)
+        assert blank_rows == ["translations"]
 
     def test_a_chapter_still_adds_its_lessons_in_the_inline(self, editor_client, chapter, subchapter):
         page = editor_client.get(change_url(chapter)).content.decode()

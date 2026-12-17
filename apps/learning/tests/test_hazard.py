@@ -26,7 +26,7 @@ from apps.learning.models import (
     MediaAsset,
     MediaKind,
 )
-from apps.learning.tests.conftest import mp4_bytes, sign_in, uploaded_image
+from apps.learning.tests.conftest import NO_TRANSLATIONS, mp4_bytes, sign_in, uploaded_image
 
 pytestmark = pytest.mark.django_db
 
@@ -825,6 +825,7 @@ class TestManagingTheExplanationInTheAdmin:
                 "order": 0,
                 "usage": HazardClipUsage.MOCK,
                 "publish_from": "",
+                **NO_TRANSLATIONS,
                 "windows-TOTAL_FORMS": "0",
                 "windows-INITIAL_FORMS": "0",
                 "windows-MIN_NUM_FORMS": "0",
@@ -1074,6 +1075,7 @@ def clip_form(clip, **overrides) -> dict:
         "windows-INITIAL_FORMS": str(len(windows)),
         "windows-MIN_NUM_FORMS": "0",
         "windows-MAX_NUM_FORMS": "1000",
+        **NO_TRANSLATIONS,
     }
     for index, window in enumerate(windows):
         data |= {

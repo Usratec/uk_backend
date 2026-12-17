@@ -39,6 +39,12 @@ from apps.learning.models import (
 )
 
 PASSWORD = "Riverbank42"
+NO_TRANSLATIONS = {
+    "translations-TOTAL_FORMS": "0",
+    "translations-INITIAL_FORMS": "0",
+    "translations-MIN_NUM_FORMS": "0",
+    "translations-MAX_NUM_FORMS": "1000",
+}
 CONTENT = "<p>Thinking distance plus braking distance.</p>"
 
 

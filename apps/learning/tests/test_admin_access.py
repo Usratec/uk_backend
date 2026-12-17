@@ -20,7 +20,8 @@ pytestmark = pytest.mark.django_db
 #: The models with a screen of their own. ``CONTENT_MODELS`` also names inlines, which have no
 #: changelist to open, so they are excluded rather than listed again by hand.
 EDITABLE = tuple(model for model in CONTENT_MODELS if model not in INLINE_MODELS)
-LISTED = EDITABLE + PROGRESS_MODELS
+ALSO_LISTED = ("questionoption", "questionoptiontranslation")
+LISTED = EDITABLE + PROGRESS_MODELS + ALSO_LISTED
 
 
 @pytest.fixture
@@ -100,6 +101,36 @@ class TestStaffWithTheRole:
     def test_an_editor_may_still_add_material(self, editor_client):
         assert editor_client.get(reverse("admin:learning_chapter_add")).status_code == 200
 
+    def test_an_editor_may_write_a_translation_beside_the_material(self, editor_client, chapter):
+        response = editor_client.post(
+            reverse("admin:learning_chapter_change", args=[chapter.pk]),
+            {
+                "title": chapter.title,
+                "slug": chapter.slug,
+                "description": chapter.description,
+                "icon": chapter.icon,
+                "order": chapter.order,
+                "publish_from": "",
+                "subchapters-TOTAL_FORMS": "0",
+                "subchapters-INITIAL_FORMS": "0",
+                "subchapters-MIN_NUM_FORMS": "0",
+                "subchapters-MAX_NUM_FORMS": "1000",
+                "translations-TOTAL_FORMS": "1",
+                "translations-INITIAL_FORMS": "0",
+                "translations-MIN_NUM_FORMS": "0",
+                "translations-MAX_NUM_FORMS": "1000",
+                "translations-0-language": "cy",
+                "translations-0-title": "Arwyddion ffordd",
+                "translations-0-description": "",
+            },
+        )
+
+        assert response.status_code == 302
+        assert chapter.translations.get().title == "Arwyddion ffordd"
+
+    def test_an_answers_translation_screen_opens_for_an_editor(self, editor_client):
+        assert editor_client.get(reverse("admin:learning_questionoptiontranslation_add")).status_code == 200
+
 
 class TestStaffWithoutTheRole:
     @pytest.mark.parametrize("model", LISTED)
@@ -107,6 +138,11 @@ class TestStaffWithoutTheRole:
         client.force_login(outsider)
 
         assert client.get(changelist(model)).status_code == 403
+
+    def test_an_outsider_cannot_write_a_translation(self, client, outsider):
+        client.force_login(outsider)
+
+        assert client.get(reverse("admin:learning_questionoptiontranslation_add")).status_code == 403
 
     def test_an_outsider_sees_no_learning_section(self, client, outsider):
         client.force_login(outsider)

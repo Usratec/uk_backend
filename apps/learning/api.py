@@ -40,7 +40,7 @@ from apps.catalog.models import Feature
 from apps.core.authentication import OptionalJWTAuthentication
 from apps.core.uploads import delivery_headers
 from apps.entitlements import services as entitlements
-from apps.learning import offline, services, trial_content, trial_progress
+from apps.learning import offline, services, translations, trial_content, trial_progress
 from apps.learning.models import (
     EDITION_FEATURES,
     Chapter,
@@ -130,6 +130,8 @@ def no_sittings_left() -> Response:
 
 def sign_map(codes) -> dict:
     """The signs a payload mentions, by code, so the frontend can draw them without asking again."""
+    signs = list(Sign.objects.filter(code__in=codes))
+    translations.localise(signs)
     return {
         sign.code: {
             "code": sign.code,
@@ -138,7 +140,7 @@ def sign_map(codes) -> dict:
             "meaning": sign.meaning,
             "spec": sign.spec,
         }
-        for sign in Sign.objects.filter(code__in=codes)
+        for sign in signs
     }
 
 
@@ -166,6 +168,7 @@ class TopicListView(APIView):
 
         lessons = self._lessons_by_chapter(student, chapters, has_access, package_ids)
         chapters = [chapter for chapter in chapters if lessons.get(chapter.pk)]
+        translations.localise(chapters, lessons)
 
         done = trial_progress.completed_lesson_ids(student)
         mastery = trial_progress.mastery_by_chapter(student, chapters)
@@ -251,6 +254,7 @@ class LessonDetailView(APIView):
         neighbours = list(services.live_subchapters_of(subchapter.chapter).order_by("order", "title"))
         position = next((i for i, item in enumerate(neighbours) if item.pk == subchapter.pk), None)
         content = list(content)
+        translations.localise(subchapter, subchapter.chapter, content, neighbours)
         positions = trial_progress.video_positions_for(student, content)
 
         return Response(
@@ -321,6 +325,7 @@ class EbookView(APIView):
         books = list(services.live_ebooks().filter(edition__in=_editions_on_the_shelf(student)))
         read = trial_progress.sections_read_by(student)
         sections = self._sections_by_book(books)
+        translations.localise(books, sections)
 
         shelf = []
         for book in books:
@@ -386,6 +391,7 @@ class EbookDetailView(APIView):
 
         read = trial_progress.sections_read_by(student)
         sections = list(reachable(student, services.ebook_sections(ebook), trial_content.TrialContent.sections))
+        translations.localise(ebook, sections)
 
         pages = [
             {**services.section_in_the_contents(section, number, read), "blocks": services.blocks_of_section(section)}
@@ -608,6 +614,7 @@ class PracticeSetView(APIView):
             questions = questions.filter(pk__in=services.question_ids_attempted(student))
 
         chosen = list(questions.order_by("?")[:count])
+        translations.localise(chosen)
 
         return Response(
             {
@@ -659,6 +666,8 @@ class OfflinePracticePackView(APIView):
             after=_positive_int(request.query_params.get("after")),
             limit=_page_size_from(request.query_params.get("limit")),
         )
+
+        translations.localise(page)
 
         return Response(
             {
@@ -790,6 +799,7 @@ class AnswerView(APIView):
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
         # Marked on the server: the answer was never in the page for the student to read.
+        translations.localise(question, question.learn_more)
         marked = services.mark_answer(question, submitted.validated_data["selected"])
         trial_progress.record_answer(student, question, marked["correct"])
         return Response(marked)
@@ -928,6 +938,7 @@ class ExamDetailView(APIView):
             return no_sittings_left()
 
         clips = list(services.clips_in_exam(exam))
+        translations.localise(asked, clips)
 
         return Response(
             {
@@ -1195,6 +1206,7 @@ class HazardClipListView(APIView):
         )
         listing = reachable(student, listing, trial_content.TrialContent.clips)
         clips = list(listing.order_by("order", "title"))
+        translations.localise(clips)
         stats = trial_progress.hazard_stats_for(student, clips)
         return Response({"clips": [services.student_view_of_clip(clip, stats[clip.pk]) for clip in clips]})
 
@@ -1216,6 +1228,7 @@ class HazardClipView(APIView):
         if beyond_the_trial(student, clip):
             return plan_needed()
 
+        translations.localise(clip)
         stats = trial_progress.hazard_stats_for(student, [clip])
         return Response(services.student_view_of_clip(clip, stats[clip.pk]))
 

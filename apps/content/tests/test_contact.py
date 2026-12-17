@@ -544,7 +544,8 @@ class TestValidation:
     def test_every_invalid_field_is_named_at_once(self, api):
         response = submit(api, name="A", email="not-an-email", topic="refunds")
 
-        assert set(response.data) == {"name", "email", "topic"}
+        assert set(response.data) == {"name", "email", "topic", "code", "errors"}
+        assert set(response.data["errors"]) == {"name", "email", "topic"}
 
 
 class TestAdmin:

@@ -20,7 +20,7 @@ from django.utils import timezone
 
 from apps.core import audit, email, images
 from apps.core.models import DeletableModel, PublishStatus
-from apps.learning import hazard_detection, html
+from apps.learning import hazard_detection, html, translations
 from apps.learning.models import (
     AVAILABLE_CONTENT_TYPES,
     CLIP_MOCK_USAGES,
@@ -1253,7 +1253,9 @@ def mark_exam(exam: PracticeExam, answers: dict[str, list[str]], clicks: dict[st
     score = 0
     unanswered = 0
 
-    for question in questions_in_exam(exam):
+    asked = list(questions_in_exam(exam))
+    translations.localise(asked)
+    for question in asked:
         chosen = answers.get(str(question.pk)) or []
         correct_ids = question.correct_option_ids
         correct = sorted(chosen) == sorted(correct_ids)
@@ -1300,7 +1302,9 @@ def _mark_clips(exam: PracticeExam, clicks: dict[str, list[float]]) -> tuple[lis
     score = 0
     top_score = 0
 
-    for clip in clips_in_exam(exam):
+    shown = list(clips_in_exam(exam))
+    translations.localise(shown)
+    for clip in shown:
         clicked_at = [float(moment) for moment in clicks.get(clip.slug) or []]
         marked = score_clip(clip, clicked_at)
         score += marked["score"]
@@ -1948,6 +1952,8 @@ def signs_by_code(codes: list[str]) -> list[dict]:
     if not codes:
         return []
 
+    signs = list(Sign.objects.filter(code__in=codes))
+    translations.localise(signs)
     found = {
         sign.code: {
             "code": sign.code,
@@ -1956,7 +1962,7 @@ def signs_by_code(codes: list[str]) -> list[dict]:
             "meaning": sign.meaning,
             "spec": sign.spec,
         }
-        for sign in Sign.objects.filter(code__in=codes)
+        for sign in signs
     }
     return [found[code] for code in codes if code in found]
 
@@ -2062,6 +2068,7 @@ def public_outline_of(section: EbookSection, number: int, *, sample_url) -> dict
 def public_ebook_shelf(*, sample_url, at=None) -> list[dict]:
     books = list(public_ebooks(at))
     grouped = _public_sections_by_book(books, at)
+    translations.localise(books, grouped)
     return [
         {
             **public_view_of_ebook(book),

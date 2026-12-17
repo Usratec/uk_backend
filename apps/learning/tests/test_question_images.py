@@ -7,7 +7,7 @@ from django.urls import reverse
 from apps.learning import services
 from apps.learning.models import MediaAsset, MediaKind, Question, QuestionOption, QuestionType, QuestionUsage
 
-from .conftest import png_bytes
+from .conftest import NO_TRANSLATIONS, png_bytes
 from .test_admin import change_url, preview_url
 
 pytestmark = pytest.mark.django_db
@@ -63,6 +63,7 @@ def question_form(chapter, **overrides) -> dict:
         "options-1-order": "2",
         "options-1-sign": "",
         "options-1-image": "",
+        **NO_TRANSLATIONS,
     }
     form.update(overrides)
     return form

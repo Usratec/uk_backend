@@ -1307,3 +1307,169 @@ class GuestProgress(TimestampedModel):
     def __str__(self) -> str:
         item = self.subchapter or self.section or self.clip or self.exam
         return f"Guest {self.session_id} · {item}"
+
+
+class ContentLanguage(models.TextChoices):
+    WELSH = "cy", "Cymraeg"
+    POLISH = "pl", "Polski"
+    ROMANIAN = "ro", "Română"
+
+
+class Translation(TimestampedModel):
+    language = models.CharField(
+        max_length=5,
+        choices=ContentLanguage.choices,
+        help_text="The language this text is in. Leave a field empty to show the English one instead.",
+    )
+
+    class Meta:
+        abstract = True
+
+
+class ChapterTranslation(Translation):
+    chapter = models.ForeignKey(Chapter, on_delete=models.CASCADE, related_name="translations")
+    title = models.CharField(max_length=120, blank=True)
+    description = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ["chapter", "language"]
+        verbose_name = "chapter translation"
+        constraints = [
+            models.UniqueConstraint(fields=["chapter", "language"], name="one_chapter_translation_per_language")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_language_display()}: {self.title or self.chapter_id}"
+
+
+class SubchapterTranslation(Translation):
+    subchapter = models.ForeignKey(Subchapter, on_delete=models.CASCADE, related_name="translations")
+    title = models.CharField(max_length=160, blank=True)
+    summary = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ["subchapter", "language"]
+        verbose_name = "lesson translation"
+        constraints = [
+            models.UniqueConstraint(fields=["subchapter", "language"], name="one_subchapter_translation_per_language")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_language_display()}: {self.title or self.subchapter_id}"
+
+
+class LearningContentTranslation(Translation):
+    content = models.ForeignKey(LearningContent, on_delete=models.CASCADE, related_name="translations")
+    title = models.CharField(max_length=160, blank=True)
+    body_html = models.TextField("content", blank=True, help_text="Used by theory material.")
+
+    class Meta:
+        ordering = ["content", "language"]
+        verbose_name = "learning content translation"
+        constraints = [
+            models.UniqueConstraint(fields=["content", "language"], name="one_content_translation_per_language")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_language_display()}: {self.title or self.content_id}"
+
+    def save(self, *args, **kwargs):
+        self.body_html = html.clean(self.body_html)
+        super().save(*args, **kwargs)
+
+
+class QuestionTranslation(Translation):
+    question = models.ForeignKey(Question, on_delete=models.CASCADE, related_name="translations")
+    prompt = models.TextField(blank=True, help_text="The question itself.")
+    explanation = models.TextField(blank=True, help_text="Shown after answering.")
+
+    class Meta:
+        ordering = ["question", "language"]
+        verbose_name = "question translation"
+        constraints = [
+            models.UniqueConstraint(fields=["question", "language"], name="one_question_translation_per_language")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_language_display()}: {self.prompt[:50] or self.question_id}"
+
+
+class QuestionOptionTranslation(Translation):
+    option = models.ForeignKey(QuestionOption, on_delete=models.CASCADE, related_name="translations")
+    text = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ["option", "language"]
+        verbose_name = "answer translation"
+        constraints = [
+            models.UniqueConstraint(fields=["option", "language"], name="one_option_translation_per_language")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_language_display()}: {self.text or self.option_id}"
+
+
+class SignTranslation(Translation):
+    sign = models.ForeignKey(Sign, on_delete=models.CASCADE, related_name="translations")
+    name = models.CharField(max_length=120, blank=True)
+    meaning = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ["sign", "language"]
+        verbose_name = "sign translation"
+        constraints = [models.UniqueConstraint(fields=["sign", "language"], name="one_sign_translation_per_language")]
+
+    def __str__(self) -> str:
+        return f"{self.get_language_display()}: {self.name or self.sign_id}"
+
+
+class EbookTranslation(Translation):
+    ebook = models.ForeignKey(Ebook, on_delete=models.CASCADE, related_name="translations")
+    title = models.CharField(max_length=160, blank=True)
+    description = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ["ebook", "language"]
+        verbose_name = "ebook translation"
+        constraints = [
+            models.UniqueConstraint(fields=["ebook", "language"], name="one_ebook_translation_per_language")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_language_display()}: {self.title or self.ebook_id}"
+
+
+class EbookSectionTranslation(Translation):
+    section = models.ForeignKey(EbookSection, on_delete=models.CASCADE, related_name="translations")
+    title = models.CharField(max_length=160, blank=True)
+    summary = models.CharField(max_length=300, blank=True)
+    body_html = models.TextField("content", blank=True, help_text="The section's text.")
+
+    class Meta:
+        ordering = ["section", "language"]
+        verbose_name = "ebook section translation"
+        constraints = [
+            models.UniqueConstraint(fields=["section", "language"], name="one_section_translation_per_language")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_language_display()}: {self.title or self.section_id}"
+
+    def save(self, *args, **kwargs):
+        self.body_html = html.clean(self.body_html)
+        super().save(*args, **kwargs)
+
+
+class HazardClipTranslation(Translation):
+    clip = models.ForeignKey(HazardClip, on_delete=models.CASCADE, related_name="translations")
+    title = models.CharField(max_length=160, blank=True)
+    description = models.CharField(max_length=300, blank=True)
+    explanation = models.TextField(blank=True, help_text="Shown with the score once the clip has finished.")
+
+    class Meta:
+        ordering = ["clip", "language"]
+        verbose_name = "hazard clip translation"
+        constraints = [models.UniqueConstraint(fields=["clip", "language"], name="one_clip_translation_per_language")]
+
+    def __str__(self) -> str:
+        return f"{self.get_language_display()}: {self.title or self.clip_id}"

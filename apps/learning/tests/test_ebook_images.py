@@ -5,7 +5,7 @@ from django.urls import reverse
 
 from apps.learning import html, services
 from apps.learning.models import EbookSection, MediaAsset, MediaKind
-from apps.learning.tests.conftest import png_bytes, sign_in
+from apps.learning.tests.conftest import NO_TRANSLATIONS, png_bytes, sign_in
 
 from .test_admin import change_url
 from .test_question_images import animated_bytes, image_bytes, upload
@@ -36,6 +36,7 @@ def section_form(section: EbookSection, **overrides) -> dict:
         "media": section.media_id or "",
         "order": section.order,
         "publish_from": "",
+        **NO_TRANSLATIONS,
     }
     form.update(overrides)
     return form

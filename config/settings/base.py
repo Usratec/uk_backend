@@ -130,6 +130,9 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    # Reads Accept-Language for the learning endpoints. Innermost, so it is in force for the view
+    # and unset again before anything outside it runs; see apps/learning/middleware.py.
+    "apps.learning.middleware.ContentLanguageMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -177,6 +180,7 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     # Swagger shows a padlock only where a token is really needed; see apps/core/schema.py.
     "DEFAULT_SCHEMA_CLASS": "apps.core.schema.SecurityAwareAutoSchema",
+    "EXCEPTION_HANDLER": "apps.core.errors.exception_handler",
     "NUM_PROXIES": TRUSTED_PROXY_COUNT,
     # Views pick a scope by name, e.g. throttle_scope / a throttle class with scope = "auth_anon".
     "DEFAULT_THROTTLE_RATES": {
@@ -716,6 +720,8 @@ JAZZMIN_SETTINGS = {
         "learning.Ebook": "fas fa-book",
         "learning.EbookSection": "fas fa-file-lines",
         "learning.EbookSampleRequest": "fas fa-envelope-open-text",
+        "learning.QuestionOption": "fas fa-list-ul",
+        "learning.QuestionOptionTranslation": "fas fa-language",
         # What students have done, as opposed to what staff have written.
         "learning.HazardAttempt": "fas fa-triangle-exclamation",
         "learning.QuestionAttempt": "fas fa-pen-to-square",
