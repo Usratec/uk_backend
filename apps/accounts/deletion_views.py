@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 from apps.accounts import deletion
 from apps.accounts.models import User
 from apps.accounts.throttling import AuthUserThrottle
+from apps.core.errors import ErrorCode, error
 from apps.integrations import google_identity
 
 
@@ -34,10 +35,14 @@ class AccountDeletionSerializer(serializers.Serializer):
 def _verify_google_owner(user: User, raw_token: str) -> None:
     try:
         identity = google_identity.verify(raw_token)
-    except google_identity.InvalidGoogleTokenError as error:
-        raise PermissionDenied("Sign in with Google again to delete your account.") from error
+    except google_identity.InvalidGoogleTokenError as invalid:
+        raise PermissionDenied(
+            "Sign in with Google again to delete your account.", code=ErrorCode.GOOGLE_REAUTH_REQUIRED
+        ) from invalid
     if not user.google_id or identity.subject != user.google_id:
-        raise PermissionDenied("Sign in with the Google account linked to this profile.")
+        raise PermissionDenied(
+            "Sign in with the Google account linked to this profile.", code=ErrorCode.GOOGLE_ACCOUNT_MISMATCH
+        )
 
 
 class AccountDeletionView(APIView):
@@ -48,18 +53,21 @@ class AccountDeletionView(APIView):
     def delete(self, request: Request) -> Response:
         user = cast(User, request.user)
         if user.is_staff or user.is_superuser:
-            raise PermissionDenied("Staff accounts must be managed by an administrator.")
+            raise PermissionDenied("Staff accounts must be managed by an administrator.", code=ErrorCode.STAFF_ACCOUNT)
         if not getattr(settings, "ACCOUNT_DELETION_ENABLED", False):
-            return Response(
-                {"detail": "Account deletion is not enabled yet. Please contact support."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            return error(
+                ErrorCode.ACCOUNT_DELETION_DISABLED,
+                "Account deletion is not enabled yet. Please contact support.",
+                status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         data = AccountDeletionSerializer(data=request.data)
         data.is_valid(raise_exception=True)
         values = data.validated_data
         if user.has_usable_password():
             if not user.check_password(values.get("password", "")):
-                raise PermissionDenied("Enter your current password to delete your account.")
+                raise PermissionDenied(
+                    "Enter your current password to delete your account.", code=ErrorCode.INCORRECT_PASSWORD
+                )
         elif not getattr(user, "apple_id", None):
             _verify_google_owner(user, values.get("google_id_token", ""))
 
@@ -76,9 +84,10 @@ class AccountDeletionView(APIView):
                     values.get("apple_redirect_uri", ""),
                 )
             except apple_identity.AppleRevocationError:
-                return Response(
-                    {"detail": "Apple authorization could not be revoked. Sign in with Apple and try again."},
-                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                return error(
+                    ErrorCode.APPLE_REVOCATION_FAILED,
+                    "Apple authorization could not be revoked. Sign in with Apple and try again.",
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
                 )
         deletion.delete_account(user)
         return Response(status=status.HTTP_204_NO_CONTENT)

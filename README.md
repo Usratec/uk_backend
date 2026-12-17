@@ -219,6 +219,77 @@ Every event carries `engagement_time_msec`, because Realtime shows nothing witho
 sent without one is accepted with a 204 and then never appears.`session_id` matters for the same reason and is sent whenever
 the browser gave us one.
 
+## Error responses
+
+Every API error includes a `code`: a fixed, uppercase identifier that
+the frontend uses to display the right message in the learner's
+language.
+
+Messages are for users and can change or be translated. Codes are for
+the frontend and must always stay the same across languages and
+scenarios. All codes are defined in one place: `apps/core/errors.py`.
+
+### Standard API errors
+
+``` json
+{
+  "detail": "An account with this email already exists.",
+  "code": "EMAIL_ALREADY_EXISTS"
+}
+```
+
+### Form validation errors
+
+Form validation errors keep the existing field → messages format and add
+two fields:
+
+-   `code`: one code for the entire response.
+-   `errors`: a field → codes map.
+
+``` json
+{
+  "password": [
+    "Password must contain at least one uppercase letter."
+  ],
+  "code": "WEAK_PASSWORD",
+  "errors": {
+    "password": ["WEAK_PASSWORD"]
+  }
+}
+```
+
+The top-level `code` represents the overall error:
+
+-   `WEAK_PASSWORD` when multiple password rules fail.
+-   `VALIDATION_ERROR` when different validation errors occur together.
+
+The `errors` map provides the specific codes for each field.
+
+### Important account error codes
+
+-   `EMAIL_ALREADY_EXISTS`
+-   `EMAIL_REGISTERED_WITH_GOOGLE` --- the email belongs to a Google
+    account, so offer Google sign-in.
+-   `WEAK_PASSWORD`
+-   `PASSWORD_MISMATCH`
+-   `INCORRECT_PASSWORD`
+-   `INVALID_CREDENTIALS`
+-   `ACCOUNT_LOCKED`
+-   `ACCOUNT_DISABLED`
+-   `GOOGLE_ONLY_ACCOUNT` --- the account has no password, so
+    password-based actions are unavailable.
+
+Framework errors also have codes, such as `NOT_AUTHENTICATED`,
+`PERMISSION_DENIED`, `NOT_FOUND` and `RATE_LIMITED`. This means the
+frontend never needs to read error messages to identify an error.
+
+### Backward compatibility
+
+**Nothing existing is removed or changed.** HTTP status codes, `detail`,
+field → messages and extra response fields like `action: "link_google"`
+and `google_account: true` remain exactly as before.
+
+
 ### Contact form
 
 `POST /api/content/contact/` takes the contact page's form and delivers it to the support inbox.

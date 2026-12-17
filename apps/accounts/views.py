@@ -34,6 +34,7 @@ from apps.accounts.throttling import (
     EmailResendThrottle,
     PasswordResetThrottle,
 )
+from apps.core.errors import ErrorCode, error
 from apps.core.http import client_ip
 from apps.integrations import google_identity
 from apps.notifications.mobile_push import remove_device_token
@@ -57,10 +58,16 @@ class LogoutSerializer(PushLogoutSerializer):
 def _duplicate_email_response(existing: User | None) -> Response:
     """409 for an address that is already taken, naming Google when that is how to get in."""
     if existing is not None and existing.has_google_auth:
-        message = "This email is registered via Google. Please sign in with Google."
-    else:
-        message = "An account with this email already exists."
-    return Response({"detail": message}, status=status.HTTP_409_CONFLICT)
+        return error(
+            ErrorCode.EMAIL_REGISTERED_WITH_GOOGLE,
+            "This email is registered via Google. Please sign in with Google.",
+            status.HTTP_409_CONFLICT,
+        )
+    return error(
+        ErrorCode.EMAIL_ALREADY_EXISTS,
+        "An account with this email already exists.",
+        status.HTTP_409_CONFLICT,
+    )
 
 
 class RegisterView(APIView):
@@ -116,32 +123,34 @@ class LoginView(APIView):
         ip = client_ip(request)
 
         if services.is_locked_out(email, ip):
-            return Response(
-                {"detail": "Too many attempts. Please try again in 15 minutes."},
-                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            return error(
+                ErrorCode.ACCOUNT_LOCKED,
+                "Too many attempts. Please try again in 15 minutes.",
+                status.HTTP_429_TOO_MANY_REQUESTS,
             )
 
         user = services.find_by_email(email)
         if user is None:
             services.record_failed_login(email, ip)
-            return Response({"detail": "Invalid credentials."}, status=status.HTTP_401_UNAUTHORIZED)
+            return error(ErrorCode.INVALID_CREDENTIALS, "Invalid credentials.", status.HTTP_401_UNAUTHORIZED)
 
         if services.uses_google_sign_in_only(user):
             # The reply has to name Google, or the customer is stuck. It also says the address is
             # registered, so it counts as a failed sign-in and shares the lockout with a wrong password.
             services.record_failed_login(email, ip)
-            return Response(
-                {"detail": "This account uses Google Sign-In. Please sign in with Google."},
-                status=status.HTTP_400_BAD_REQUEST,
+            return error(
+                ErrorCode.GOOGLE_ONLY_ACCOUNT,
+                "This account uses Google Sign-In. Please sign in with Google.",
+                status.HTTP_400_BAD_REQUEST,
             )
 
         if not user.check_password(password):
             services.record_failed_login(email, ip)
-            return Response({"detail": "Invalid credentials."}, status=status.HTTP_401_UNAUTHORIZED)
+            return error(ErrorCode.INVALID_CREDENTIALS, "Invalid credentials.", status.HTTP_401_UNAUTHORIZED)
 
         # Checked after the password, so a wrong password never reveals that an account exists.
         if not user.is_active:
-            return Response({"detail": "This account is disabled."}, status=status.HTTP_403_FORBIDDEN)
+            return error(ErrorCode.ACCOUNT_DISABLED, "This account is disabled.", status.HTTP_403_FORBIDDEN)
 
         services.clear_failed_logins(email)
         tokens = services.issue_tokens(user, remember_me=data.validated_data["remember_me"])
@@ -166,28 +175,28 @@ class GoogleSignInView(APIView):
         try:
             identity = google_identity.verify(data.validated_data["id_token"])
         except google_identity.InvalidGoogleTokenError:
-            return Response({"detail": "Invalid Google token."}, status=status.HTTP_401_UNAUTHORIZED)
+            return error(ErrorCode.INVALID_GOOGLE_TOKEN, "Invalid Google token.", status.HTTP_401_UNAUTHORIZED)
 
         try:
             user, created = google_services.sign_in(identity)
         except google_services.GoogleLinkRequiredError:
-            return Response(
-                {
-                    "detail": "An account with this email already exists. Please log in with your "
-                    "password and link your Google account.",
-                    # The frontend switches to its "link your account" flow on this value.
-                    "action": "link_google",
-                },
-                status=status.HTTP_409_CONFLICT,
+            return error(
+                ErrorCode.GOOGLE_LINK_REQUIRED,
+                "An account with this email already exists. Please log in with your "
+                "password and link your Google account.",
+                status.HTTP_409_CONFLICT,
+                # The frontend switches to its "link your account" flow on this value.
+                action="link_google",
             )
         except google_services.GoogleAccountMismatchError:
-            return Response(
-                {"detail": "This email is linked to a different Google account."},
-                status=status.HTTP_409_CONFLICT,
+            return error(
+                ErrorCode.GOOGLE_ACCOUNT_MISMATCH,
+                "This email is linked to a different Google account.",
+                status.HTTP_409_CONFLICT,
             )
 
         if not user.is_active:
-            return Response({"detail": "This account is disabled."}, status=status.HTTP_403_FORBIDDEN)
+            return error(ErrorCode.ACCOUNT_DISABLED, "This account is disabled.", status.HTTP_403_FORBIDDEN)
 
         tokens = services.issue_tokens(user)
         return Response(
@@ -214,19 +223,21 @@ class GoogleLinkView(APIView):
         try:
             identity = google_identity.verify(data.validated_data["id_token"])
         except google_identity.InvalidGoogleTokenError:
-            return Response({"detail": "Invalid Google token."}, status=status.HTTP_401_UNAUTHORIZED)
+            return error(ErrorCode.INVALID_GOOGLE_TOKEN, "Invalid Google token.", status.HTTP_401_UNAUTHORIZED)
 
         try:
             google_services.link(cast(User, request.user), identity)
         except google_services.GoogleAlreadyLinkedError:
-            return Response(
-                {"detail": "Google account is already linked."},
-                status=status.HTTP_400_BAD_REQUEST,
+            return error(
+                ErrorCode.GOOGLE_ALREADY_LINKED,
+                "Google account is already linked.",
+                status.HTTP_400_BAD_REQUEST,
             )
         except google_services.GoogleIdentityInUseError:
-            return Response(
-                {"detail": "This Google account is already linked to another account."},
-                status=status.HTTP_409_CONFLICT,
+            return error(
+                ErrorCode.GOOGLE_IDENTITY_IN_USE,
+                "This Google account is already linked to another account.",
+                status.HTTP_409_CONFLICT,
             )
 
         return Response({"detail": "Google account linked successfully."}, status=status.HTTP_200_OK)
@@ -243,13 +254,14 @@ class TokenRefreshView(APIView):
     def post(self, request: Request) -> Response:
         raw_refresh = request.data.get("refresh")
         if not raw_refresh:
-            return Response({"detail": "Refresh token required."}, status=status.HTTP_400_BAD_REQUEST)
+            return error(ErrorCode.REFRESH_TOKEN_REQUIRED, "Refresh token required.", status.HTTP_400_BAD_REQUEST)
         try:
             tokens = services.refresh_tokens(raw_refresh)
         except TokenError:
-            return Response(
-                {"detail": "Invalid or expired refresh token."},
-                status=status.HTTP_401_UNAUTHORIZED,
+            return error(
+                ErrorCode.INVALID_REFRESH_TOKEN,
+                "Invalid or expired refresh token.",
+                status.HTTP_401_UNAUTHORIZED,
             )
         return Response(tokens, status=status.HTTP_200_OK)
 
@@ -289,12 +301,13 @@ class EmailVerifyView(APIView):
     def get(self, request: Request) -> Response:
         raw_token = request.query_params.get("token")
         if not raw_token:
-            return Response({"detail": "Token required."}, status=status.HTTP_400_BAD_REQUEST)
+            return error(ErrorCode.TOKEN_REQUIRED, "Token required.", status.HTTP_400_BAD_REQUEST)
 
         if services.verify_email(raw_token) is None:
-            return Response(
-                {"detail": "Invalid or expired verification link."},
-                status=status.HTTP_400_BAD_REQUEST,
+            return error(
+                ErrorCode.INVALID_VERIFICATION_TOKEN,
+                "Invalid or expired verification link.",
+                status.HTTP_400_BAD_REQUEST,
             )
         return Response({"detail": "Email confirmed successfully."}, status=status.HTTP_200_OK)
 
@@ -316,9 +329,10 @@ class EmailVerifyResendView(APIView):
             return Response({"detail": "Email already verified."}, status=status.HTTP_200_OK)
 
         if not services.send_email_verification(user):
-            return Response(
-                {"detail": "Failed to send email. Please try again later."},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            return error(
+                ErrorCode.EMAIL_SEND_FAILED,
+                "Failed to send email. Please try again later.",
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
         return Response({"detail": "Verification email sent."}, status=status.HTTP_200_OK)
 
@@ -345,12 +359,11 @@ class PasswordResetRequestView(APIView):
         if services.uses_google_sign_in_only(user):
             # NOTE: this reply does reveal that the address has a Google account. Kept from the
             # current product, where it stops people getting stuck; see spec open question 11.
-            return Response(
-                {
-                    "detail": "Your account is linked to Google. Manage your password in Google settings.",
-                    "google_account": True,
-                },
-                status=status.HTTP_200_OK,
+            return error(
+                ErrorCode.GOOGLE_ONLY_ACCOUNT,
+                "Your account is linked to Google. Manage your password in Google settings.",
+                status.HTTP_200_OK,
+                google_account=True,
             )
 
         services.request_password_reset(user)
@@ -374,9 +387,10 @@ class PasswordResetConfirmView(APIView):
             new_password=data.validated_data["password"],
         )
         if user is None:
-            return Response(
-                {"detail": "Invalid or expired reset link."},
-                status=status.HTTP_400_BAD_REQUEST,
+            return error(
+                ErrorCode.INVALID_RESET_TOKEN,
+                "Invalid or expired reset link.",
+                status.HTTP_400_BAD_REQUEST,
             )
         return Response(
             {"detail": "Password reset successfully. You can now log in."},

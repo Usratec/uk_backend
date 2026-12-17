@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 from apps.accounts import apple_identity, apple_services, services
 from apps.accounts.serializers import DetailSerializer, GoogleSignInResponseSerializer
 from apps.accounts.throttling import AuthAnonThrottle, AuthUserThrottle
+from apps.core.errors import ErrorCode, error
 
 
 class AppleSignInSerializer(serializers.Serializer):
@@ -51,23 +52,26 @@ class AppleSignInView(APIView):
         try:
             identity = apple_identity.verify(data.validated_data["id_token"], data.validated_data["nonce"])
         except apple_identity.InvalidAppleTokenError:
-            return Response({"detail": "Invalid Apple token or nonce."}, status=status.HTTP_401_UNAUTHORIZED)
+            return error(ErrorCode.INVALID_APPLE_TOKEN, "Invalid Apple token or nonce.", status.HTTP_401_UNAUTHORIZED)
         try:
             user, created = apple_services.sign_in(
                 identity, data.validated_data["first_name"], data.validated_data["last_name"]
             )
         except apple_services.AppleLinkRequiredError:
-            return Response(
-                {"detail": "Please sign in to your existing account and link Apple.", "action": "link_apple"},
-                status=status.HTTP_409_CONFLICT,
+            return error(
+                ErrorCode.APPLE_LINK_REQUIRED,
+                "Please sign in to your existing account and link Apple.",
+                status.HTTP_409_CONFLICT,
+                action="link_apple",
             )
         except apple_services.AppleEmailRequiredError:
-            return Response(
-                {"detail": "Please share a verified email address with Apple to create your account."},
-                status=status.HTTP_400_BAD_REQUEST,
+            return error(
+                ErrorCode.APPLE_EMAIL_REQUIRED,
+                "Please share a verified email address with Apple to create your account.",
+                status.HTTP_400_BAD_REQUEST,
             )
         if not user.is_active:
-            return Response({"detail": "This account is disabled."}, status=status.HTTP_403_FORBIDDEN)
+            return error(ErrorCode.ACCOUNT_DISABLED, "This account is disabled.", status.HTTP_403_FORBIDDEN)
         return Response(
             {**services.issue_tokens(user), "created": created},
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
@@ -86,9 +90,9 @@ class AppleLinkView(APIView):
         try:
             identity = apple_identity.verify(data.validated_data["id_token"], data.validated_data["nonce"])
         except apple_identity.InvalidAppleTokenError:
-            return Response({"detail": "Invalid Apple token or nonce."}, status=status.HTTP_401_UNAUTHORIZED)
+            return error(ErrorCode.INVALID_APPLE_TOKEN, "Invalid Apple token or nonce.", status.HTTP_401_UNAUTHORIZED)
         try:
             apple_services.link(request.user, identity)
         except apple_services.AppleIdentityInUseError:
-            return Response({"detail": "Apple account is already linked."}, status=status.HTTP_409_CONFLICT)
+            return error(ErrorCode.APPLE_ALREADY_LINKED, "Apple account is already linked.", status.HTTP_409_CONFLICT)
         return Response({"detail": "Apple account linked successfully."})

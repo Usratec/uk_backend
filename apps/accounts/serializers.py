@@ -1,11 +1,13 @@
 import re
 
 from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.accounts.models import User, normalise_postcode
 from apps.catalog.models import Feature, ProductLine
+from apps.core.errors import ErrorCode
 from apps.entitlements.models import Subscription
 
 
@@ -15,10 +17,15 @@ def validate_password_policy(value: str) -> str:
     Django's validators are run last, so the specific messages above are the ones people see most.
     """
     if not re.search(r"[A-Z]", value):
-        raise serializers.ValidationError("Password must contain at least one uppercase letter.")
+        raise serializers.ValidationError(
+            "Password must contain at least one uppercase letter.", code=ErrorCode.WEAK_PASSWORD
+        )
     if not re.search(r"\d", value):
-        raise serializers.ValidationError("Password must contain at least one digit.")
-    validate_password(value)
+        raise serializers.ValidationError("Password must contain at least one digit.", code=ErrorCode.WEAK_PASSWORD)
+    try:
+        validate_password(value)
+    except DjangoValidationError as error:
+        raise serializers.ValidationError(list(error.messages), code=ErrorCode.WEAK_PASSWORD) from error
     return value
 
 
@@ -29,6 +36,9 @@ class PasswordField(serializers.CharField):
         kwargs.setdefault("validators", [validate_password_policy])
         kwargs.setdefault("style", {"input_type": "password"})
         super().__init__(**kwargs)
+        for validator in self.validators:
+            if getattr(validator, "code", None) == "min_length":
+                validator.code = ErrorCode.WEAK_PASSWORD  # type: ignore[union-attr]
 
 
 class EmailField(serializers.EmailField):
@@ -42,7 +52,9 @@ class ConfirmedPasswordSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         if attrs["password"] != attrs.pop("confirm_password"):
-            raise serializers.ValidationError({"confirm_password": "Passwords do not match."})
+            raise serializers.ValidationError(
+                {"confirm_password": "Passwords do not match."}, code=ErrorCode.PASSWORD_MISMATCH
+            )
         return attrs
 
 
@@ -216,3 +228,7 @@ class GoogleSignInResponseSerializer(TokenPairSerializer):
 
 class DetailSerializer(serializers.Serializer):
     detail = serializers.CharField()
+    code = serializers.CharField(
+        required=False,
+        help_text="A fixed, language-independent identifier for what went wrong, e.g. WEAK_PASSWORD.",
+    )

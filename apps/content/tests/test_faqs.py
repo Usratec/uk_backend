@@ -3,6 +3,7 @@ from django.urls import reverse
 
 from apps.content.models import FAQ, SitePage
 from apps.content.tests.conftest import PASSWORD
+from apps.core.errors import ErrorCode
 
 pytestmark = pytest.mark.django_db
 
@@ -166,7 +167,7 @@ class TestPageList:
         response = api.get(page_url("nowhere"))
 
         assert response.status_code == 404
-        assert response.data == {"detail": "No such page."}
+        assert response.data == {"detail": "No such page.", "code": ErrorCode.NOT_FOUND}
 
     def test_a_page_with_no_questions_is_an_empty_list(self, api):
         make_faq(question="Home one")

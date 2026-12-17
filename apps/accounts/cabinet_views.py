@@ -28,6 +28,7 @@ from apps.accounts.serializers import (
     SubscriptionStatusSerializer,
 )
 from apps.accounts.throttling import EmailResendThrottle, ProfilePhotoThrottle
+from apps.core.errors import ErrorCode, error
 from apps.entitlements import services as entitlements
 
 logger = logging.getLogger(__name__)
@@ -68,8 +69,8 @@ class ProfilePhotoView(APIView):
 
         try:
             cabinet_services.set_profile_photo(user, upload.validated_data["photo"])
-        except cabinet_services.ProfilePhotoError as error:
-            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        except cabinet_services.ProfilePhotoError as rejected:
+            return error(ErrorCode.INVALID_UPLOAD, str(rejected), status.HTTP_400_BAD_REQUEST)
 
         return Response(ProfileSerializer(user, context={"request": request}).data)
 
@@ -96,9 +97,10 @@ class EmailChangeRequestView(APIView):
         user = cast(User, request.user)
 
         if new_email == user.email:
-            return Response(
-                {"detail": "This is already your email address."},
-                status=status.HTTP_400_BAD_REQUEST,
+            return error(
+                ErrorCode.EMAIL_UNCHANGED,
+                "This is already your email address.",
+                status.HTTP_400_BAD_REQUEST,
             )
 
         # Changing the address affects the account and its purchases, so it requires
@@ -106,20 +108,22 @@ class EmailChangeRequestView(APIView):
         # An access token alone is not enough to prove ownership.
         # Google-only accounts have no password, so session verification is used.
         if user.has_usable_password() and not user.check_password(data.validated_data["current_password"]):
-            return Response(
-                {"detail": "Current password is incorrect."},
-                status=status.HTTP_400_BAD_REQUEST,
+            return error(
+                ErrorCode.INCORRECT_PASSWORD,
+                "Current password is incorrect.",
+                status.HTTP_400_BAD_REQUEST,
             )
 
         try:
             cabinet_services.request_email_change(user, new_email)
         except cabinet_services.EmailAlreadyTakenError:
-            return Response({"detail": EMAIL_TAKEN}, status=status.HTTP_409_CONFLICT)
+            return error(ErrorCode.EMAIL_ALREADY_EXISTS, EMAIL_TAKEN, status.HTTP_409_CONFLICT)
         except Exception:
             logger.exception("Could not send an email change confirmation to %s", new_email)
-            return Response(
-                {"detail": "Failed to send email. Please try again later."},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            return error(
+                ErrorCode.EMAIL_SEND_FAILED,
+                "Failed to send email. Please try again later.",
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
         return Response(
@@ -141,17 +145,18 @@ class EmailChangeConfirmView(APIView):
     def get(self, request: Request) -> Response:
         raw_token = request.query_params.get("token")
         if not raw_token:
-            return Response({"detail": "Token required."}, status=status.HTTP_400_BAD_REQUEST)
+            return error(ErrorCode.TOKEN_REQUIRED, "Token required.", status.HTTP_400_BAD_REQUEST)
 
         try:
             user = cabinet_services.confirm_email_change(raw_token)
         except cabinet_services.EmailAlreadyTakenError:
-            return Response({"detail": EMAIL_TAKEN}, status=status.HTTP_409_CONFLICT)
+            return error(ErrorCode.EMAIL_ALREADY_EXISTS, EMAIL_TAKEN, status.HTTP_409_CONFLICT)
 
         if user is None:
-            return Response(
-                {"detail": "Invalid or expired confirmation link."},
-                status=status.HTTP_400_BAD_REQUEST,
+            return error(
+                ErrorCode.INVALID_EMAIL_CHANGE_TOKEN,
+                "Invalid or expired confirmation link.",
+                status.HTTP_400_BAD_REQUEST,
             )
 
         return Response({"detail": "Email address updated."}, status=status.HTTP_200_OK)
@@ -169,18 +174,20 @@ class PasswordChangeView(APIView):
         user = cast(User, request.user)
 
         if services.uses_google_sign_in_only(user):
-            return Response(
-                {"detail": "Your account uses Google Sign-In. There is no password to change."},
-                status=status.HTTP_400_BAD_REQUEST,
+            return error(
+                ErrorCode.GOOGLE_ONLY_ACCOUNT,
+                "Your account uses Google Sign-In. There is no password to change.",
+                status.HTTP_400_BAD_REQUEST,
             )
 
         data = PasswordChangeSerializer(data=request.data)
         data.is_valid(raise_exception=True)
 
         if not user.check_password(data.validated_data["current_password"]):
-            return Response(
-                {"detail": "Current password is incorrect."},
-                status=status.HTTP_400_BAD_REQUEST,
+            return error(
+                ErrorCode.INCORRECT_PASSWORD,
+                "Current password is incorrect.",
+                status.HTTP_400_BAD_REQUEST,
             )
 
         cabinet_services.change_password(user, data.validated_data["password"])
