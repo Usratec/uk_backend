@@ -251,7 +251,7 @@ class LessonDetailView(APIView):
 
         content = (
             entitlements.visible_content(student, services.live_content_of(subchapter), feature=Feature.LESSONS)
-            .select_related("media", "hazard_clip__media")
+            .select_related("media", "hazard_clip__media", "question__media_video")
             .prefetch_related("media__subtitles", "hazard_clip__media__subtitles", "hazard_clip__windows")
             .order_by("order", "title")
         )
@@ -592,7 +592,7 @@ class PracticeSetView(APIView):
         count = _count_from(request.query_params.get("count"))
 
         questions = services.practisable(
-            Question.objects.select_related("chapter", "media_sign", "media_image").prefetch_related(
+            Question.objects.select_related("chapter", "media_sign", "media_image", "media_video").prefetch_related(
                 "options__sign", "options__image"
             )
         )
@@ -843,10 +843,7 @@ def _wholly_included(student, exam: PracticeExam) -> tuple[bool, list]:
     exist for course tiers. Practice exams stay closed to mock-only buyers elsewhere.
     """
     asked = list(services.questions_in_exam(exam))
-    if entitlements.exams_from_mock_tests_only(student):
-        return True, asked
-    included = entitlements.visible_questions(student, services.questions_in_exam(exam), feature=Feature.EXAMS).count()
-    return len(asked) == included, asked
+    return entitlements.exam_wholly_included(student, services.questions_in_exam(exam)), asked
 
 
 def exam_for(slug: str) -> PracticeExam | None:
@@ -1013,7 +1010,11 @@ class ExamSubmitView(APIView):
 
         trial_content.reconcile(student)
 
-        return Response(services.with_clip_videos({**result, "attemptId": attempt_id, "timeTakenSeconds": time_taken}))
+        return Response(
+            services.with_question_videos(
+                services.with_clip_videos({**result, "attemptId": attempt_id, "timeTakenSeconds": time_taken})
+            )
+        )
 
 
 class ExamSessionListView(APIView):

@@ -652,6 +652,7 @@ class QuestionForm(ImageUploadForm):
             "prompt",
             "media_sign",
             "media_image",
+            "media_video",
             "explanation",
             "learn_more",
             "publish_from",
@@ -671,7 +672,7 @@ class QuestionAdmin(PreviewMixin, DeletableAdmin):
     search_fields = ["key", "prompt", "explanation"]
     prepopulated_fields = {"key": ("prompt",)}
     list_select_related = ["chapter"]
-    autocomplete_fields = ["chapter", "media_sign", "media_image", "learn_more"]
+    autocomplete_fields = ["chapter", "media_sign", "media_image", "media_video", "learn_more"]
     form = QuestionForm
     inlines = [QuestionOptionInline]
     fieldsets = (
@@ -688,6 +689,8 @@ class QuestionAdmin(PreviewMixin, DeletableAdmin):
                     "media_image",
                     "upload_image",
                     "thumbnail",
+                    "media_video",
+                    "video_state",
                 )
             },
         ),
@@ -703,7 +706,22 @@ class QuestionAdmin(PreviewMixin, DeletableAdmin):
             {"fields": ("status", "publish_from", "published_at", "published_by", "readiness", "preview_link")},
         ),
     )
-    readonly_fields = ["status", "published_at", "published_by", "readiness", "preview_link", "thumbnail"]
+    readonly_fields = [
+        "status",
+        "published_at",
+        "published_by",
+        "readiness",
+        "preview_link",
+        "thumbnail",
+        "video_state",
+    ]
+
+    @admin.display(description="Video shown now")
+    def video_state(self, question: Question) -> SafeString:
+        if question.pk is None or question.media_video is None:
+            return placeholder()
+        asset = question.media_video
+        return badge(asset.get_processing_status_display(), PROCESSING_TONES.get(asset.processing_status, "neutral"))
 
     @admin.display(description="Picture shown now")
     def thumbnail(self, question: Question) -> SafeString:

@@ -1024,6 +1024,7 @@ def student_view_of_question(question: Question) -> dict:
         "type": question.question_type,
         "prompt": question.prompt,
         "media": question_media_of(question),
+        "video": playback_of(question.media_video),
         "options": [
             {
                 "id": option.option_id,
@@ -1045,7 +1046,7 @@ def questions_in_exam(exam: PracticeExam, at=None):
     """
     return live(
         Question.objects.filter(exam_places__exam=exam)
-        .select_related("chapter", "media_sign", "media_image")
+        .select_related("chapter", "media_sign", "media_image", "media_video")
         .prefetch_related("options__sign", "options__image"),
         at=at,
     ).order_by("exam_places__order")
@@ -1200,14 +1201,16 @@ def saved_result_of(attempt: MockAttempt) -> dict:
     saved.setdefault("hazardPassed", None)
     saved["clips"] = [{"explanation": "", "clicks": [], **clip} for clip in saved.get("clips") or []]
 
-    return with_clip_videos(
-        {
-            **saved,
-            "attemptId": attempt.pk,
-            "timeTakenSeconds": attempt.time_taken_seconds,
-            "completedAt": attempt.created_at,
-            "exam": {"slug": attempt.exam.slug, "title": attempt.exam.title, "kind": attempt.exam.kind},
-        }
+    return with_question_videos(
+        with_clip_videos(
+            {
+                **saved,
+                "attemptId": attempt.pk,
+                "timeTakenSeconds": attempt.time_taken_seconds,
+                "completedAt": attempt.created_at,
+                "exam": {"slug": attempt.exam.slug, "title": attempt.exam.title, "kind": attempt.exam.kind},
+            }
+        )
     )
 
 
@@ -1364,6 +1367,28 @@ def with_clip_videos(result: dict) -> dict:
 
     videos = clip_videos_for(clip["slug"] for clip in clips)
     return {**result, "clips": [{**clip, **NO_CLIP_VIDEO, **videos.get(clip["slug"], {})} for clip in clips]}
+
+
+NO_QUESTION_VIDEO: dict = {"video": None}
+
+
+def with_question_videos(result: dict) -> dict:
+    questions = result.get("questions") or []
+    if not questions:
+        return result
+
+    videos = question_videos_for(question.get("key", "") for question in questions)
+    return {
+        **result,
+        "questions": [
+            {**question, **NO_QUESTION_VIDEO, **videos.get(question.get("key", ""), {})} for question in questions
+        ],
+    }
+
+
+def question_videos_for(keys: Iterable[str]) -> dict[str, dict]:
+    questions = live(Question.objects.filter(key__in=list(keys)).select_related("media_video"))
+    return {question.key: {"video": playback_of(question.media_video)} for question in questions}
 
 
 def clip_videos_for(slugs: Iterable[str]) -> dict[str, dict]:

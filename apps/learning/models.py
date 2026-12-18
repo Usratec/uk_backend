@@ -528,6 +528,19 @@ class Question(PublishableModel, DeletableModel, TimestampedModel):
         verbose_name="image shown with the question",
         help_text="A picture or GIF from the media library. Upload one below to add it to the library.",
     )
+    media_video = models.ForeignKey(
+        "learning.MediaAsset",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="question_videos",
+        limit_choices_to={"kind": MediaKind.VIDEO},
+        verbose_name="video shown with the question",
+        help_text=(
+            "A video from the media library, as the real test shows with some questions. Upload it "
+            "in the media library first, it is played only once processing has finished."
+        ),
+    )
     learn_more = models.ForeignKey(
         Subchapter,
         on_delete=models.SET_NULL,

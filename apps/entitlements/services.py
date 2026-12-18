@@ -320,6 +320,12 @@ def visible_questions(user: Subject, queryset, at=None, feature: str | None = No
     return queryset.filter(_allows(packages_of(user, feature, at), "chapter__")).distinct()
 
 
+def exam_wholly_included(user: Subject, questions, at=None) -> bool:
+    if exams_from_mock_tests_only(user, at):
+        return True
+    return questions.count() == visible_questions(user, questions, at=at, feature=Feature.EXAMS).count()
+
+
 def visible_chapters(user: Subject, queryset, at=None, feature: str | None = None):
     if not _granted(user, at, feature):
         from apps.learning import trial_content

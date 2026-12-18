@@ -23,11 +23,13 @@ from apps.learning.models import (
     EDITION_FEATURES,
     Chapter,
     EbookSection,
+    ExamKind,
     HazardClip,
     LearningContent,
     MediaAsset,
     MediaKind,
     PracticeExam,
+    Question,
     Subchapter,
     VideoProcessingStatus,
 )
@@ -523,6 +525,9 @@ def _may_watch(*, student, asset: MediaAsset) -> bool:
     if Feature.EXAMS in unlocked and all_clips.filter(exams__in=live_exams).exists():
         return True
 
+    if _may_watch_a_question(student=student, asset=asset, unlocked=unlocked, live_exams=live_exams, now=now):
+        return True
+
     editions = [edition for edition, feature in EDITION_FEATURES.items() if feature in unlocked]
     books = services.live_ebooks(at=now).filter(edition__in=editions)
     sections = services.live(EbookSection.objects.filter(media=asset, ebook__in=books), at=now)
@@ -533,10 +538,33 @@ def _may_watch(*, student, asset: MediaAsset) -> bool:
     return books.filter(file=asset).exists()
 
 
+def _may_watch_a_question(*, student, asset: MediaAsset, unlocked, live_exams, now) -> bool:
+    questions = Question.objects.filter(media_video=asset)
+
+    if Feature.PRACTICE in unlocked:
+        practisable = services.practisable(questions, at=now)
+        if entitlements.visible_questions(student, practisable, at=now, feature=Feature.PRACTICE).exists():
+            return True
+
+    if Feature.EXAMS not in unlocked:
+        return False
+
+    if entitlements.exams_from_mock_tests_only(student):
+        live_exams = live_exams.filter(kind=ExamKind.MOCK)
+
+    candidates = live_exams.filter(exam_questions__question__in=services.live(questions, at=now)).distinct()
+    return any(
+        entitlements.exam_wholly_included(student, services.questions_in_exam(exam, at=now), at=now)
+        for exam in candidates
+    )
+
+
 def _visible_lesson_content(student, asset: MediaAsset, now):
     """Live lesson material showing the asset, as a video or as a hazard clip inside the lesson."""
+    live_questions = services.live(Question.objects.filter(media_video=asset), at=now)
     content = services.live(
-        LearningContent.objects.filter(Q(media=asset) | Q(hazard_clip__media=asset)), at=now
+        LearningContent.objects.filter(Q(media=asset) | Q(hazard_clip__media=asset) | Q(question__in=live_questions)),
+        at=now,
     ).filter(
         subchapter__in=services.live(Subchapter.objects.all(), at=now),
         subchapter__chapter__in=services.live(Chapter.objects.all(), at=now),
