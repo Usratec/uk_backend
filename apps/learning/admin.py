@@ -18,6 +18,7 @@ from django.contrib.admin.views.autocomplete import AutocompleteJsonView
 from django.contrib.admin.widgets import AutocompleteSelect
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import UploadedFile
+from django.db.models import Count, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import URLPattern, path, reverse
@@ -1131,15 +1132,19 @@ class BadgeAdmin(PermissionRequiredAdminMixin, admin.ModelAdmin):
                 "description": (
                     "A learner earns the badge the first time their longest streak reaches this many "
                     "days. Raising it never takes the badge off anybody who already has it; lowering "
-                    "it awards it to those who qualify the next time they study."
+                    "it awards it to those who qualify when their streak is next counted, which is "
+                    "once a day — so for anyone who has already studied today, tomorrow."
                 ),
             },
         ),
     )
 
-    @admin.display(description="Learners holding it")
+    def get_queryset(self, request: HttpRequest) -> QuerySet[Badge]:
+        return super().get_queryset(request).annotate(holder_count=Count("earned"))
+
+    @admin.display(description="Learners holding it", ordering="holder_count")
     def holders(self, badge: Badge) -> str:
-        return str(badge.earned.count())
+        return str(badge.holder_count)  # type: ignore[attr-defined]
 
     def has_delete_permission(self, request: HttpRequest, obj=None) -> bool:
         if obj is not None and obj.earned.exists():

@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('accounts', '0007_merge_guest_sessions_and_apple_identity'),
+        ('accounts', '0008_guest_email_verification'),
     ]
 
     operations = [

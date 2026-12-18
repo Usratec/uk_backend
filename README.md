@@ -585,7 +585,10 @@ Learners can leave an exam unfinished and continue it later, even on another dev
 
 - **Automatic Session Creation:** Opening an exam creates a server-side session. If an unfinished session already exists, it is reused instead of creating a duplicate.
 - **Progress Saving:** Answers, hazard clicks, current question, and elapsed time are saved during the exam.
-- **Conflict Protection:** Revision numbers prevent older progress from overwriting newer progress saved from another device. Conflicts return `409`.
+- **Conflict Protection:** Every save requires a matching `revision`. Mismatches or finished sittings return `409` with the latest server state.
+- **Validation:** Answers and hazard clicks must match the paper. Position cannot exceed the last question, and elapsed time cannot exceed the limit or go backwards.
+- **Expiry:** Sittings open for over 24 hours are abandoned and restarted.
+- **Access:** All session endpoints require active `exams` access (`402` if expired).
 - **Resume Exams:** `GET /api/learn/exam-sessions/` returns all unfinished exams for the logged-in learner.
 - **Abandon Exams:** Learners can abandon an unfinished session so it no longer appears in their unfinished exams.
 - **Submit Exams:** Submitting an exam completes its session and links it to the marked attempt. Retakes create new sessions.
@@ -627,12 +630,13 @@ The system tracks learners' study streaks and automatically awards badges when t
 
 - **Current Streak:** Calculates the number of consecutive days a learner has studied using actual study records.
 - **Longest Streak:** Permanently stores the highest number of consecutive study days achieved, even if the current streak breaks.
-- **Badges:** Automatically awards permanent badges when learners reach streak milestones:
-  - **On a Roll:** 3 consecutive days.
-  - **Week Strong:** 7 consecutive days.
-- **Automatic Updates:** Streaks and badges are updated whenever a learner answers a question, completes a lesson, reads a section, submits an exam, or syncs offline progress.
+- **Badges:** Automatically awards permanent badges when learners reach streak milestones. - 
+
+**Badge Configuration:** Badges are managed in Django admin → Learning → Badges by Content Editors or Publishers. Staff define each badge's `key`, label, and streak threshold. No badges are preloaded, so new environments start with an empty `badges` list.
+- **Editing Badges:** Raising a threshold does not revoke existing awards. Lowering it awards eligible learners on their next daily streak check. Disabling **awarded** stops new awards without affecting existing ones. Badges already awarded cannot be deleted.
+- **Automatic Updates:** Streaks and badges are updated whenever a learner answers a question, completes a lesson, reads a section, submits an exam, or syncs offline progress — never on reading the summary, which stays a pure read.
 - **Duplicate Prevention:** Each badge can only be awarded once, and concurrent updates cannot reduce the longest streak.
-- **Existing Learners:** Previous study history is checked to calculate existing longest streaks and eligible badges automatically.
+- **Existing Learners:** A learner who has not studied since this shipped has no stored streak yet, so `longestStreak` falls back to the longest run in their own attempt history and is never reported below their current streak.
 - **Guest Users:** Guests receive `longestStreak: 0` and `badges: []` because they don't have accounts.
 
 **Main Benefit:** Learners can track their study consistency, preserve their personal records, and earn permanent badges as they build better study habits.

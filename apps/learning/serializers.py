@@ -34,6 +34,7 @@ from apps.learning.offline import ERROR_CODES, MAX_BACKDATE, MAX_OPTIONS_PER_ANS
 MAX_CLICKS_PER_SUBMISSION = 500
 MAX_SESSION_ANSWERS = 200
 MAX_SESSION_CLIPS = 50
+MAX_OPTION_ID_LENGTH = 4
 
 
 class AwareDateTimeField(serializers.DateTimeField):
@@ -862,26 +863,62 @@ class ExamSessionConflictResponseSerializer(serializers.Serializer):
 class ExamSessionProgressSerializer(serializers.Serializer):
     answers = serializers.DictField(
         required=False,
-        child=serializers.ListField(child=serializers.CharField()),
+        child=serializers.ListField(
+            child=serializers.CharField(max_length=MAX_OPTION_ID_LENGTH),
+            max_length=MAX_OPTIONS_PER_ANSWER,
+        ),
         help_text='The option ids chosen so far, keyed by the question\'s `id`, e.g. {"12": ["a"]}.',
     )
     hazardClicks = serializers.DictField(required=False, child=click_times())  # noqa: N815
-    currentIndex = serializers.IntegerField(required=False, min_value=0, max_value=1000)  # noqa: N815
-    elapsedSeconds = serializers.IntegerField(required=False, min_value=0)  # noqa: N815
-    revision = serializers.IntegerField(
+    currentIndex = serializers.IntegerField(  # noqa: N815
         required=False,
         min_value=0,
-        help_text="The revision the device last read. Omit it to save regardless of what the server holds.",
+        help_text=(
+            "The student's current question number, starting from 0. Values beyond the last question are not allowed."
+        ),
     )
+    elapsedSeconds = serializers.IntegerField(  # noqa: N815
+        required=False,
+        min_value=0,
+        help_text=(
+            "The total time spent on the questions so far. "
+            "Cannot exceed the paper's time limit or be less than the "
+            "time already recorded by the server."
+        ),
+    )
+    revision = serializers.IntegerField(
+        min_value=0,
+        help_text=(
+            "The last revision read by the device. Must match the server's current "
+            "revision to prevent overwriting newer progress. Otherwise, returns 409."
+        ),
+    )
+
+    def _known(self, field: str) -> set[str] | None:
+        return self.context.get(field)
 
     def validate_answers(self, value: dict) -> dict:
         if len(value) > MAX_SESSION_ANSWERS:
             raise serializers.ValidationError(f"Send at most {MAX_SESSION_ANSWERS} answers.")
+        known = self._known("question_ids")
+        unknown = sorted(set(value) - known) if known is not None else []
+        if unknown:
+            raise serializers.ValidationError(f"Not questions this exam asks: {', '.join(unknown)}.")
         return value
 
     def validate_hazardClicks(self, value: dict) -> dict:  # noqa: N802
         if len(value) > MAX_SESSION_CLIPS:
             raise serializers.ValidationError(f"Send clicks for at most {MAX_SESSION_CLIPS} clips.")
+        known = self._known("clip_slugs")
+        unknown = sorted(set(value) - known) if known is not None else []
+        if unknown:
+            raise serializers.ValidationError(f"Not clips this exam sits: {', '.join(unknown)}.")
+        return value
+
+    def validate_currentIndex(self, value: int) -> int:  # noqa: N802
+        steps = self.context.get("step_count")
+        if steps is not None and value > max(steps - 1, 0):
+            raise serializers.ValidationError("That is past the end of this exam.")
         return value
 
 

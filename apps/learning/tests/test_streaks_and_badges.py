@@ -201,6 +201,38 @@ class TestWhatTheProgressEndpointSays:
         assert summary["longestStreak"] == 0
         assert summary["badges"] == []
 
+    def test_a_learner_with_no_streak_row_yet_is_never_shown_less_than_their_history(
+        self, api, student, live_question
+    ):
+        learner = student()
+        studied_on(learner, live_question, 4, 3, 2, 1, 0)
+
+        summary = sign_in(api, learner).get(PROGRESS_URL).data
+
+        assert not StudyStreak.objects.filter(student=learner).exists()
+        assert summary["streak"] == 5
+        assert summary["longestStreak"] == 5
+
+    def test_a_streak_row_from_before_todays_run_is_not_believed_over_the_history(self, api, student, live_question):
+        learner = student()
+        studied_on(learner, live_question, 2, 1, 0)
+        StudyStreak.objects.create(student=learner, current_days=1, longest_days=1)
+
+        summary = sign_in(api, learner).get(PROGRESS_URL).data
+
+        assert summary["streak"] == 3
+        assert summary["longestStreak"] == 3
+
+    def test_a_kept_longest_streak_still_wins_over_a_broken_run(self, api, student, live_question):
+        learner = student()
+        studied_on(learner, live_question, 20, 19, 18, 17, 16, 15, 14, 0)
+        recount(learner)
+
+        summary = sign_in(api, learner).get(PROGRESS_URL).data
+
+        assert summary["streak"] == 1
+        assert summary["longestStreak"] == 7
+
     def test_one_students_badges_are_never_another_students(self, api, student, live_question):
         earner = student()
         studied_on(earner, live_question, 2, 1, 0)

@@ -12,6 +12,7 @@ import hashlib
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import ROUND_DOWN, Decimal
 
 from django.db import transaction
@@ -1214,10 +1215,26 @@ class StaleSessionError(Exception):
     """Raised when a device saves progress older than what the server already holds."""
 
 
-MAX_SESSION_ELAPSED_SECONDS = 24 * 60 * 60
+class SessionClosedError(Exception):
+    """Raised when a device saves progress against a sitting that was submitted or given up."""
+
+
+SESSION_EXPIRES_AFTER_SECONDS = 24 * 60 * 60
+MAX_SESSION_ELAPSED_SECONDS = SESSION_EXPIRES_AFTER_SECONDS
+
+
+def expire_stale_exam_sessions(student, exam: PracticeExam, *, now=None) -> int:
+    now = now or timezone.now()
+    return ExamSession.objects.filter(
+        student=student,
+        exam=exam,
+        status=ExamSessionStatus.IN_PROGRESS,
+        started_at__lt=now - timedelta(seconds=SESSION_EXPIRES_AFTER_SECONDS),
+    ).update(status=ExamSessionStatus.ABANDONED, finished_at=now, updated_at=now)
 
 
 def open_exam_session(student, exam: PracticeExam) -> ExamSession:
+    expire_stale_exam_sessions(student, exam)
     session, _ = ExamSession.objects.get_or_create(
         student=student,
         exam=exam,
@@ -1225,6 +1242,16 @@ def open_exam_session(student, exam: PracticeExam) -> ExamSession:
         defaults={"started_at": timezone.now()},
     )
     return session
+
+
+def session_elapsed_ceiling(exam: PracticeExam) -> int:
+    return exam.time_limit_seconds or MAX_SESSION_ELAPSED_SECONDS
+
+
+def exam_paper_keys(exam: PracticeExam) -> tuple[list[str], list[str]]:
+    questions = [str(pk) for pk in Question.objects.filter(exam_places__exam=exam).values_list("pk", flat=True)]
+    clips = list(HazardClip.objects.filter(exam_places__exam=exam).values_list("slug", flat=True))
+    return questions, clips
 
 
 def unfinished_exam_sessions(student) -> list[ExamSession]:
@@ -1262,11 +1289,18 @@ def save_exam_session_progress(
     hazard_clicks: dict | None = None,
     current_index: int | None = None,
     elapsed_seconds: int | None = None,
-    revision: int | None = None,
+    revision: int,
 ) -> ExamSession:
-    locked = ExamSession.objects.select_for_update().get(pk=session.pk)
+    locked = (
+        ExamSession.objects.select_for_update(of=("self",))
+        .select_related("exam")
+        .filter(pk=session.pk, status=ExamSessionStatus.IN_PROGRESS)
+        .first()
+    )
+    if locked is None:
+        raise SessionClosedError
 
-    if revision is not None and revision != locked.revision:
+    if revision != locked.revision:
         raise StaleSessionError
 
     if answers is not None:
@@ -1276,7 +1310,10 @@ def save_exam_session_progress(
     if current_index is not None:
         locked.current_index = current_index
     if elapsed_seconds is not None:
-        locked.elapsed_seconds = max(min(elapsed_seconds, MAX_SESSION_ELAPSED_SECONDS), 0)
+        locked.elapsed_seconds = min(
+            max(elapsed_seconds, locked.elapsed_seconds),
+            session_elapsed_ceiling(locked.exam),
+        )
 
     locked.revision += 1
     locked.save(
@@ -1309,11 +1346,11 @@ def close_exam_session(student, exam: PracticeExam, attempt: MockAttempt) -> Exa
 
 
 def abandon_exam_session(session: ExamSession) -> ExamSession:
-    if session.status != ExamSessionStatus.IN_PROGRESS:
-        return session
-    session.status = ExamSessionStatus.ABANDONED
-    session.finished_at = timezone.now()
-    session.save(update_fields=["status", "finished_at", "updated_at"])
+    now = timezone.now()
+    ExamSession.objects.filter(pk=session.pk, status=ExamSessionStatus.IN_PROGRESS).update(
+        status=ExamSessionStatus.ABANDONED, finished_at=now, updated_at=now
+    )
+    session.refresh_from_db()
     return session
 
 
@@ -1923,7 +1960,7 @@ def progress_summary(student) -> dict:
     return {
         # The days are already in hand, so the streak does not go and fetch them again.
         "streak": streak(student, days=days),
-        "longestStreak": record.longest_days,
+        "longestStreak": max(record.longest_days, longest_run(days)),
         "badges": badges_of(student),
         "studyDays": len(days),
         "lastStudiedOn": days[0] if days else None,
