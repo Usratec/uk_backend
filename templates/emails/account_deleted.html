@@ -1,0 +1,28 @@
+{% extends "emails/base.html" %}
+{% block title %}Your account has been deleted — 1Theory{% endblock %}
+{% block content %}
+<p style="margin:0 0 16px 0; font-size:18px; font-weight:bold; color:#1e3a5f;">
+  Your account has been deleted
+</p>
+<p style="margin:0 0 16px 0;">Hi {{ first_name|default:"there" }},</p>
+<p style="margin:0 0 16px 0;">
+  Your 1Theory account has been deleted at your request. Your name, contact details and study
+  progress have been erased, along with your sign-in details, and you have been signed out on
+  every device.
+</p>
+<p style="margin:0 0 16px 0;">
+  One thing we have to keep: if you bought anything, the receipt stays, and a receipt has to carry
+  the name and email address given at the time. We are required to keep records of payments, so those are the only details of yours that remain, and they are not used for
+  anything else.
+</p>
+<p style="margin:0 0 28px 0;">
+  If you would like to study with us again, you are welcome to sign up with a new account at any
+  time.
+</p>
+<p style="margin:0 0 8px 0; font-size:13px; color:#888888;">
+  If this was not you, please contact
+  <a href="mailto:support@1theory.co.uk" style="color:#2563eb;">support@1theory.co.uk</a> straight
+  away. This is the last message we can send to this address.
+</p>
+<p style="margin:0; font-size:14px; color:#555555;">The 1Theory team</p>
+{% endblock %}

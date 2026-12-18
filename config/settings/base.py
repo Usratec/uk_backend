@@ -185,6 +185,7 @@ REST_FRAMEWORK = {
         "password_reset": "5/hour",
         "email_resend": "5/hour",
         "profile_photo": "20/hour",
+        "account_delete": "5/hour",
         "checkout": "30/hour",
         "payment_intent": "60/hour",
         "promo_code": "60/hour",

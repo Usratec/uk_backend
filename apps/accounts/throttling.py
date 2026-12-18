@@ -29,3 +29,7 @@ class EmailResendThrottle(UserRateThrottle):
 
 class ProfilePhotoThrottle(UserRateThrottle):
     scope = "profile_photo"
+
+
+class AccountDeleteThrottle(UserRateThrottle):
+    scope = "account_delete"

@@ -31,5 +31,6 @@ urlpatterns = [
         name="cabinet-email-change-confirm",
     ),
     path("cabinet/password/change/", cabinet_views.PasswordChangeView.as_view(), name="cabinet-password-change"),
+    path("cabinet/account/delete/", cabinet_views.AccountDeleteView.as_view(), name="cabinet-account-delete"),
     path("cabinet/subscription/", cabinet_views.SubscriptionStatusView.as_view(), name="cabinet-subscription"),
 ]

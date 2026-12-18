@@ -118,6 +118,14 @@ def context_for(submission: ContactSubmission) -> dict:
     }
 
 
+def anonymise_submissions(*, user: User, previous_email: str, replacement_name: str, replacement_email: str) -> int:
+    return ContactSubmission.objects.filter(Q(user=user) | Q(email__iexact=previous_email)).update(
+        name=replacement_name,
+        email=replacement_email,
+        updated_at=timezone.now(),
+    )
+
+
 def mark_delivered(submission: ContactSubmission) -> None:
     ContactSubmission.objects.filter(pk=submission.pk).exclude(delivery_status=ContactDelivery.SENT).update(
         delivery_status=ContactDelivery.SENT,

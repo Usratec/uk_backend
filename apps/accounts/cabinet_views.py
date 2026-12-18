@@ -19,6 +19,7 @@ from rest_framework.views import APIView
 from apps.accounts import cabinet_services, services
 from apps.accounts.models import User
 from apps.accounts.serializers import (
+    AccountDeleteSerializer,
     DetailSerializer,
     EmailChangeSerializer,
     PasswordChangeSerializer,
@@ -27,12 +28,18 @@ from apps.accounts.serializers import (
     SubscriptionPeriodSerializer,
     SubscriptionStatusSerializer,
 )
-from apps.accounts.throttling import EmailResendThrottle, ProfilePhotoThrottle
+from apps.accounts.throttling import AccountDeleteThrottle, EmailResendThrottle, ProfilePhotoThrottle
 from apps.entitlements import services as entitlements
 
 logger = logging.getLogger(__name__)
 
 EMAIL_TAKEN = "An account with this email already exists."
+
+STAFF_CANNOT_SELF_DELETE = "Staff accounts are closed by an administrator, not from the app."
+
+ALREADY_DELETED = "This account has already been deleted."
+
+ACCOUNT_DELETED = "Your account has been deleted."
 
 
 class ProfileView(APIView):
@@ -185,6 +192,42 @@ class PasswordChangeView(APIView):
 
         cabinet_services.change_password(user, data.validated_data["password"])
         return Response({"detail": "Password changed."}, status=status.HTTP_200_OK)
+
+
+class AccountDeleteView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [AccountDeleteThrottle]
+
+    @extend_schema(
+        request=AccountDeleteSerializer,
+        responses={
+            200: DetailSerializer,
+            400: DetailSerializer,
+            403: DetailSerializer,
+            409: DetailSerializer,
+            429: DetailSerializer,
+        },
+        summary="Delete your account and your personal data",
+    )
+    def post(self, request: Request) -> Response:
+        user = cast(User, request.user)
+        data = AccountDeleteSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+
+        if user.has_usable_password() and not user.check_password(data.validated_data["current_password"]):
+            return Response(
+                {"detail": "Current password is incorrect."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            cabinet_services.delete_account(user)
+        except cabinet_services.StaffAccountDeletionError:
+            return Response({"detail": STAFF_CANNOT_SELF_DELETE}, status=status.HTTP_403_FORBIDDEN)
+        except cabinet_services.AccountAlreadyDeletedError:
+            return Response({"detail": ALREADY_DELETED}, status=status.HTTP_409_CONFLICT)
+
+        return Response({"detail": ACCOUNT_DELETED}, status=status.HTTP_200_OK)
 
 
 class SubscriptionStatusView(APIView):
