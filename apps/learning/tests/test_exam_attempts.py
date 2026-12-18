@@ -6,7 +6,7 @@ afterwards, and one candidate's sittings are never readable by another.
 """
 
 import pytest
-from django.db import connection
+from django.db import connection, reset_queries
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
@@ -376,6 +376,7 @@ class TestReviewingTheClipsAfterwards:
         learner = student()
         attempt = submit(api, learner, mock_with_clips, clicks={"country-lane": [10.0]}).data["attemptId"]
         reader = sign_in(api, learner)
+        reset_queries()
         with CaptureQueriesContext(connection) as two_clips:
             reader.get(attempt_url(attempt))
 
@@ -385,6 +386,7 @@ class TestReviewingTheClipsAfterwards:
             mock_with_clips.exam_clips.create(clip=clip, order=index + 3)
         later = submit(api, learner, mock_with_clips, clicks={"country-lane": [10.0]}).data["attemptId"]
 
+        reset_queries()
         with CaptureQueriesContext(connection) as six_clips:
             response = reader.get(attempt_url(later))
 

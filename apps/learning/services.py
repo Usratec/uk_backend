@@ -12,10 +12,12 @@ import hashlib
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import ROUND_DOWN, Decimal
 
 from django.db import transaction
-from django.db.models import Count, Exists, Max, OuterRef, Q
+from django.db.models import Count, Exists, Max, OuterRef, Q, Value
+from django.db.models.functions import Greatest
 from django.utils import timezone
 
 from apps.core import audit, email, images
@@ -26,13 +28,17 @@ from apps.learning.models import (
     CLIP_MOCK_USAGES,
     CLIP_PRACTICE_USAGES,
     QUESTION_PRACTICE_USAGES,
+    Badge,
     Chapter,
     ContentType,
+    EarnedBadge,
     Ebook,
     EbookSampleRequest,
     EbookSection,
     EbookSectionProgress,
     ExamKind,
+    ExamSession,
+    ExamSessionStatus,
     HazardAttempt,
     HazardClip,
     HazardWindow,
@@ -48,6 +54,7 @@ from apps.learning.models import (
     QuestionUsage,
     SavedQuestion,
     Sign,
+    StudyStreak,
     Subchapter,
     VideoProgress,
 )
@@ -1204,6 +1211,149 @@ def saved_result_of(attempt: MockAttempt) -> dict:
     )
 
 
+class StaleSessionError(Exception):
+    """Raised when a device saves progress older than what the server already holds."""
+
+
+class SessionClosedError(Exception):
+    """Raised when a device saves progress against a sitting that was submitted or given up."""
+
+
+SESSION_EXPIRES_AFTER_SECONDS = 24 * 60 * 60
+MAX_SESSION_ELAPSED_SECONDS = SESSION_EXPIRES_AFTER_SECONDS
+
+
+def expire_stale_exam_sessions(student, exam: PracticeExam, *, now=None) -> int:
+    now = now or timezone.now()
+    return ExamSession.objects.filter(
+        student=student,
+        exam=exam,
+        status=ExamSessionStatus.IN_PROGRESS,
+        started_at__lt=now - timedelta(seconds=SESSION_EXPIRES_AFTER_SECONDS),
+    ).update(status=ExamSessionStatus.ABANDONED, finished_at=now, updated_at=now)
+
+
+def open_exam_session(student, exam: PracticeExam) -> ExamSession:
+    expire_stale_exam_sessions(student, exam)
+    session, _ = ExamSession.objects.get_or_create(
+        student=student,
+        exam=exam,
+        status=ExamSessionStatus.IN_PROGRESS,
+        defaults={"started_at": timezone.now()},
+    )
+    return session
+
+
+def session_elapsed_ceiling(exam: PracticeExam) -> int:
+    return exam.time_limit_seconds or MAX_SESSION_ELAPSED_SECONDS
+
+
+def exam_paper_keys(exam: PracticeExam) -> tuple[list[str], list[str]]:
+    questions = [str(pk) for pk in Question.objects.filter(exam_places__exam=exam).values_list("pk", flat=True)]
+    clips = list(HazardClip.objects.filter(exam_places__exam=exam).values_list("slug", flat=True))
+    return questions, clips
+
+
+def unfinished_exam_sessions(student) -> list[ExamSession]:
+    return list(
+        ExamSession.objects.filter(student=student, status=ExamSessionStatus.IN_PROGRESS)
+        .select_related("exam")
+        .order_by("-started_at", "-id")
+    )
+
+
+def exam_session_view(session: ExamSession) -> dict:
+    return {
+        "id": session.pk,
+        "examSlug": session.exam.slug,
+        "examTitle": session.exam.title,
+        "examKind": session.exam.kind,
+        "status": session.status,
+        "startedAt": session.started_at,
+        "finishedAt": session.finished_at,
+        "answers": session.answers or {},
+        "hazardClicks": session.hazard_clicks or {},
+        "currentIndex": session.current_index,
+        "elapsedSeconds": session.elapsed_seconds,
+        "answeredCount": session.answered_count,
+        "revision": session.revision,
+        "attemptId": session.attempt_id,
+    }
+
+
+@transaction.atomic
+def save_exam_session_progress(
+    *,
+    session: ExamSession,
+    answers: dict | None = None,
+    hazard_clicks: dict | None = None,
+    current_index: int | None = None,
+    elapsed_seconds: int | None = None,
+    revision: int,
+) -> ExamSession:
+    locked = (
+        ExamSession.objects.select_for_update(of=("self",))
+        .select_related("exam")
+        .filter(pk=session.pk, status=ExamSessionStatus.IN_PROGRESS)
+        .first()
+    )
+    if locked is None:
+        raise SessionClosedError
+
+    if revision != locked.revision:
+        raise StaleSessionError
+
+    if answers is not None:
+        locked.answers = answers
+    if hazard_clicks is not None:
+        locked.hazard_clicks = hazard_clicks
+    if current_index is not None:
+        locked.current_index = current_index
+    if elapsed_seconds is not None:
+        locked.elapsed_seconds = min(
+            max(elapsed_seconds, locked.elapsed_seconds),
+            session_elapsed_ceiling(locked.exam),
+        )
+
+    locked.revision += 1
+    locked.save(
+        update_fields=[
+            "answers",
+            "hazard_clicks",
+            "current_index",
+            "elapsed_seconds",
+            "revision",
+            "updated_at",
+        ]
+    )
+    return locked
+
+
+def close_exam_session(student, exam: PracticeExam, attempt: MockAttempt) -> ExamSession | None:
+    session = (
+        ExamSession.objects.select_for_update()
+        .filter(student=student, exam=exam, status=ExamSessionStatus.IN_PROGRESS)
+        .first()
+    )
+    if session is None:
+        return None
+
+    session.status = ExamSessionStatus.COMPLETED
+    session.finished_at = timezone.now()
+    session.attempt = attempt
+    session.save(update_fields=["status", "finished_at", "attempt", "updated_at"])
+    return session
+
+
+def abandon_exam_session(session: ExamSession) -> ExamSession:
+    now = timezone.now()
+    ExamSession.objects.filter(pk=session.pk, status=ExamSessionStatus.IN_PROGRESS).update(
+        status=ExamSessionStatus.ABANDONED, finished_at=now, updated_at=now
+    )
+    session.refresh_from_db()
+    return session
+
+
 NO_CLIP_VIDEO: dict = {"url": "", "playback": None, "subtitles": [], "thumbnailUrl": None}
 
 
@@ -1360,6 +1510,7 @@ def record_answer(
         client_payload=client_payload,
     )
     if notify:
+        record_study_streak(student, force=answered_at is not None)
         notifications.queue_streak_check(student)
     return attempt
 
@@ -1440,6 +1591,8 @@ def record_sitting(
         )
         for clip in result["clips"]
     )
+    close_exam_session(student, exam, attempt)
+    record_study_streak(student)
     notifications.queue_streak_check(student)
     return attempt
 
@@ -1447,12 +1600,14 @@ def record_sitting(
 def mark_lesson_done(student, subchapter: Subchapter) -> None:
     """Record that a student finished a subchapter. Finishing it twice changes nothing."""
     LessonProgress.objects.get_or_create(student=student, subchapter=subchapter)
+    record_study_streak(student)
     notifications.queue_streak_check(student)
 
 
 def mark_section_read(student, section: EbookSection) -> None:
     """Record that a student read a section of a book. Reading it twice changes nothing."""
     EbookSectionProgress.objects.get_or_create(student=student, section=section)
+    record_study_streak(student)
     notifications.queue_streak_check(student)
 
 
@@ -1679,6 +1834,65 @@ def streak(student, today=None, days=None) -> int:
     return count
 
 
+def longest_run(days) -> int:
+    if not days:
+        return 0
+
+    longest = 1
+    run = 1
+    previous = days[0]
+    for earlier in days[1:]:
+        if (previous - earlier).days == 1:
+            run += 1
+        else:
+            run = 1
+        longest = max(longest, run)
+        previous = earlier
+    return longest
+
+
+def record_study_streak(student, *, today=None, force: bool = False, days=None) -> StudyStreak:
+    today = today or timezone.localdate()
+    record, created = StudyStreak.objects.get_or_create(student=student)
+    if not force and not created and record.counted_on == today:
+        return record
+
+    days = study_days(student) if days is None else days
+    current = streak(student, today=today, days=days)
+    last_day = days[0] if days else None
+
+    StudyStreak.objects.filter(pk=record.pk).update(
+        current_days=current,
+        longest_days=Greatest("longest_days", Value(max(current, longest_run(days)))),
+        last_study_date=last_day,
+        counted_on=today,
+    )
+    record.refresh_from_db()
+    award_streak_badges(student, record.longest_days)
+    return record
+
+
+def award_streak_badges(student, longest_days: int) -> list[str]:
+    earned = []
+    for badge in Badge.objects.filter(is_active=True, streak_days__lte=longest_days):
+        _, created = EarnedBadge.objects.get_or_create(student=student, badge=badge)
+        if created:
+            earned.append(badge.key)
+    return earned
+
+
+def streak_record_of(student) -> StudyStreak:
+    record = StudyStreak.objects.filter(student=student).first()
+    return record or StudyStreak(student=student)
+
+
+def badges_of(student) -> list[dict]:
+    return [
+        {"key": earned.badge.key, "label": earned.badge.label, "earnedAt": earned.earned_at}
+        for earned in EarnedBadge.objects.filter(student=student).select_related("badge")
+    ]
+
+
 def question_ids_attempted(student):
     """Every question this student has attempted, right or wrong, for going back over."""
     return QuestionAttempt.objects.filter(student=student).values("question_id")
@@ -1741,10 +1955,13 @@ def progress_summary(student) -> dict:
     best_mock = mocks.order_by("-score").first()
     clips = HazardAttempt.objects.filter(student=student)
     best_clip = clips.order_by("-score").first()
+    record = streak_record_of(student)
 
     return {
         # The days are already in hand, so the streak does not go and fetch them again.
         "streak": streak(student, days=days),
+        "longestStreak": max(record.longest_days, longest_run(days)),
+        "badges": badges_of(student),
         "studyDays": len(days),
         "lastStudiedOn": days[0] if days else None,
         "questionsAnswered": answered,

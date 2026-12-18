@@ -123,6 +123,7 @@ class TestProfile:
             "postcode",
             "theory_test_date",
             "confidence_level",
+            "daily_goal_minutes",
             "marketing_email_opt_in",
             "photo_url",
             "has_google_auth",

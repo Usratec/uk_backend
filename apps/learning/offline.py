@@ -191,6 +191,7 @@ def sync(student, answers: list[Answer | dict], at=None) -> list[dict]:
         results.append(result)
 
     if recorded:
+        services.record_study_streak(student, force=True)
         notifications.queue_streak_check(student)
 
     return results

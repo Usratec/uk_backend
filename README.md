@@ -63,7 +63,7 @@ container start, so scaling out can't run them concurrently.
 | Payments | `POST /api/payments/intent/`, `POST /api/payments/checkout/`, `POST /api/payments/promo-codes/validate/`, `GET /api/payments/orders/<uuid>/`, `POST /api/payments/webhook/stripe/` |
 | Cabinet | `GET/PATCH /api/cabinet/profile/`, `POST/DELETE /api/cabinet/profile/photo/`, `POST /api/cabinet/email/change/`, `GET /api/cabinet/email/change/confirm/`, `POST /api/cabinet/password/change/`, `GET /api/cabinet/subscription/`, `GET /api/cabinet/orders/` |
 | Notifications | `GET /api/notifications/`, `POST /api/notifications/read-all/`, `POST /api/notifications/<id>/read/` |
-| Learning | `GET /api/learn/topics/`, `GET /api/learn/lessons/<slug>/`, `POST /api/learn/videos/<slug>/progress/`, `GET /api/learn/offline/practice/`, `POST /api/learn/answers/batch/` (and the rest of `/api/learn/`) |
+| Learning | `GET /api/learn/topics/`, `GET /api/learn/lessons/<slug>/`, `POST /api/learn/videos/<slug>/progress/`, `GET /api/learn/offline/practice/`, `POST /api/learn/answers/batch/`, `GET /api/learn/exam-sessions/`, `POST /api/learn/exam-sessions/<id>/progress/` (and the rest of `/api/learn/`) |
 | Public e-books | `GET /api/learn/ebook/public/`, `GET /api/learn/ebook/public/samples/<slug>/`, `POST /api/learn/ebook/public/sample-request/` |
 | Free trial | `GET /api/learn/trial/`, `POST /api/learn/trial/email/`, `GET /api/learn/trial/email/verify/`, `POST /api/learn/trial/start/`, `POST /api/learn/guest/claim/` |
 | Documentation | `/api/swagger/`, `/api/redoc/`, `/api/schema/` |
@@ -411,6 +411,7 @@ stands.
 | `postcode` | a UK postcode in any spacing or case; stored as `SW1A 1AA`. `""` clears it |
 | `theory_test_date` | `YYYY-MM-DD`, or `null` when no test is booked |
 | `confidence_level` | `not_confident`, `somewhat_confident`, `confident`, `very_confident`, or `""` for no answer |
+| `daily_goal_minutes` | whole minutes, 5–60. The app offers 5, 10, 15 and 20, a learner who has never set one reads 10 |
 | `marketing_email_opt_in` | `true` or `false` |
 | `photo_url` | read-only; absolute URL of the photo, or `null` |
 | `email`, `email_verified`, `has_google_auth` | read-only |
@@ -578,6 +579,24 @@ on. The body is a JSON array of at most 500 answers; `{"answers": [...]}` is acc
   cannot double-count. A second send reports `already_synced` and changes nothing. The same
   `clientId` with a different question, selection or timestamp is refused as `client_id_conflict`.
 
+### Unfinished Exam Sittings
+
+Learners can leave an exam unfinished and continue it later, even on another device or after reinstalling the app.
+
+- **Automatic Session Creation:** Opening an exam creates a server-side session. If an unfinished session already exists, it is reused instead of creating a duplicate.
+- **Progress Saving:** Answers, hazard clicks, current question, and elapsed time are saved during the exam.
+- **Conflict Protection:** Every save requires a matching `revision`. Mismatches or finished sittings return `409` with the latest server state.
+- **Validation:** Answers and hazard clicks must match the paper. Position cannot exceed the last question, and elapsed time cannot exceed the limit or go backwards.
+- **Expiry:** Sittings open for over 24 hours are abandoned and restarted.
+- **Access:** All session endpoints require active `exams` access (`402` if expired).
+- **Resume Exams:** `GET /api/learn/exam-sessions/` returns all unfinished exams for the logged-in learner.
+- **Abandon Exams:** Learners can abandon an unfinished session so it no longer appears in their unfinished exams.
+- **Submit Exams:** Submitting an exam completes its session and links it to the marked attempt. Retakes create new sessions.
+- **Security:** Sessions are accessible only to their owner. Other learners receive `404` when trying to access them.
+- **Guest Users:** Guests do not have saved sessions and receive `"session": null`.
+
+**Main Benefit:** Learners never lose their exam progress and can resume unfinished exams anytime, from any device.
+
 ### Learner exam attempts
 
 `GET /api/learn/exam-attempts/` returns every exam the signed-in learner has sat — practice exams
@@ -604,6 +623,23 @@ and mock tests together — newest first, in one request instead of one request 
   ]
 }
 ```
+
+### Streaks and Badges
+
+The system tracks learners' study streaks and automatically awards badges when they reach specific milestones.
+
+- **Current Streak:** Calculates the number of consecutive days a learner has studied using actual study records.
+- **Longest Streak:** Permanently stores the highest number of consecutive study days achieved, even if the current streak breaks.
+- **Badges:** Automatically awards permanent badges when learners reach streak milestones. - 
+
+**Badge Configuration:** Badges are managed in Django admin → Learning → Badges by Content Editors or Publishers. Staff define each badge's `key`, label, and streak threshold. No badges are preloaded, so new environments start with an empty `badges` list.
+- **Editing Badges:** Raising a threshold does not revoke existing awards. Lowering it awards eligible learners on their next daily streak check. Disabling **awarded** stops new awards without affecting existing ones. Badges already awarded cannot be deleted.
+- **Automatic Updates:** Streaks and badges are updated whenever a learner answers a question, completes a lesson, reads a section, submits an exam, or syncs offline progress — never on reading the summary, which stays a pure read.
+- **Duplicate Prevention:** Each badge can only be awarded once, and concurrent updates cannot reduce the longest streak.
+- **Existing Learners:** A learner who has not studied since this shipped has no stored streak yet, so `longestStreak` falls back to the longest run in their own attempt history and is never reported below their current streak.
+- **Guest Users:** Guests receive `longestStreak: 0` and `badges: []` because they don't have accounts.
+
+**Main Benefit:** Learners can track their study consistency, preserve their personal records, and earn permanent badges as they build better study habits.
 
 ### The public e-book landing page
 
